@@ -294,7 +294,8 @@ test('verify reads every message and mapping past the cap', async (t) => {
 
 test('dashboard clone button sends the count the admin confirmed', () => {
   const page = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  assert.match(page, /max_messages:p\.posts/, 'the wizard sends the previewed post count');
+  // Clone bổ sung may only re-link old posts (0 new posts): the minimum valid count is 1.
+  assert.match(page, /max_messages:Math\.max\(1,p\.posts\)/, 'the wizard sends the previewed post count');
   assert.match(page, /CLONE_ERRORS\[e\.message\]/, 'server refusals are shown in Vietnamese');
   const vm = page.match(/const CLONE_ERRORS=(\{[^;]*\});/);
   assert.ok(vm, 'CLONE_ERRORS present');

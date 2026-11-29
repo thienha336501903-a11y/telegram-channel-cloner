@@ -3,26 +3,27 @@ import { json, method, readJson } from '../../lib/http.js';
 import { count, insert, patch, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
-import { isLegacyUnclear, selectRange } from '../../lib/clone-plan.js';
+import { appendRewriteIds, isLegacyUnclear, planAppend, selectRange, toUnits } from '../../lib/clone-plan.js';
 
 // Owner decision D7: a clone posts at most 50 messages unless the admin confirms a larger count, never more than 500.
 export const CLONE_DEFAULT_MAX_MESSAGES = 50;
 export const CLONE_HARD_MAX_MESSAGES = 500;
 
-function buildCopyItems(jobId, messages) {
-  const items = [];
-  const seenGroups = new Set();
-  for (const m of messages) {
-    if (m.media_group_id) {
-      if (seenGroups.has(m.media_group_id)) continue;
-      seenGroups.add(m.media_group_id);
-      const group = messages.filter((x) => x.media_group_id === m.media_group_id).sort((a,b) => Number(a.source_message_id)-Number(b.source_message_id));
-      items.push({ job_id: jobId, source_message_id: group[0].source_message_id, source_message_ids: group.map((x) => Number(x.source_message_id)), phase: 'copy', status: 'queued' });
-    } else {
-      items.push({ job_id: jobId, source_message_id: m.source_message_id, source_message_ids: [Number(m.source_message_id)], phase: 'copy', status: 'queued' });
-    }
-  }
-  return items;
+const unitItem = (jobId, ids) => ({ job_id: jobId, source_message_id: ids[0], source_message_ids: ids, phase: 'copy', status: 'queued' });
+
+// Clone bổ sung inputs shared with the wizard preview: what this destination already holds from the source,
+// the source's internal links, and earlier deferred/missing link targets into this destination.
+export async function loadAppendContext(sourceId, destinationId) {
+  const [mappedRows, links, earlierRows] = await Promise.all([
+    selectAll(TABLES.messageMappings, `select=source_message_id&destination_id=eq.${destinationId}&source_id=eq.${sourceId}&status=eq.copied&order=source_message_id.asc`),
+    selectAll(TABLES.internalLinks, `select=source_message_db_id,source_message_id&source_id=eq.${sourceId}&order=id.asc`),
+    selectAll(TABLES.cloneJobItems, `select=id,source_message_id,result,job:${TABLES.cloneJobs}!inner(destination_id,source_id)&job.destination_id=eq.${destinationId}&job.source_id=eq.${sourceId}&phase=eq.rewrite&error_code=in.(link_target_missing,link_deferred)&order=id.asc`)
+  ]);
+  return {
+    mapped: new Set((mappedRows || []).map((r) => Number(r.source_message_id))),
+    links: links || [],
+    earlier: (earlierRows || []).map((r) => ({ source_message_id: r.source_message_id, targets: [...(r.result?.deferred_by_range || []), ...(r.result?.deferred_missing || [])] }))
+  };
 }
 
 const CREATING_MS = 5 * 60 * 1000;
@@ -95,16 +96,21 @@ export default async function handler(req, res) {
   const legacy = (legacyFailed || []).find((i) => isLegacyUnclear(i));
   if (pending || legacy) return json(res, 409, { ok: false, error: 'destination_has_unclear_posts', item_id: (pending || legacy).id });
 
+  // "Chỉ bài còn thiếu" (Clone bổ sung, design §6): the whole source, minus what the destination already holds.
+  const append = body.scope === 'missing';
+  if (append && body.range) return json(res, 400, { ok: false, error: 'clone_range_invalid' });
+
   const total = await count(TABLES.sourceMessages, `source_id=eq.${sourceId}`);
   if (total === 0) return json(res, 409, { ok: false, error: 'clone_source_empty' });
   // Without a range the whole source is cloned: refuse before reading a source above the hard limit.
-  if (!body.range && total > CLONE_HARD_MAX_MESSAGES) {
+  // A Clone bổ sung reads the whole source but posts only what is missing (limit checked below).
+  if (!body.range && !append && total > CLONE_HARD_MAX_MESSAGES) {
     return json(res, 409, { ok: false, error: 'clone_exceeds_hard_limit', source_messages: total, hard_limit: CLONE_HARD_MAX_MESSAGES });
   }
 
   // Snapshot check: offset paging can repeat or skip a row if an Import adds or Reconcile removes messages
   // mid-read, so require unique rows equal to the count both before and after the read.
-  const messages = await selectAll(TABLES.sourceMessages, `select=source_message_id,media_group_id,has_internal_links,is_pinned&source_id=eq.${sourceId}&order=source_message_id.asc`);
+  const messages = await selectAll(TABLES.sourceMessages, `select=id,source_message_id,media_group_id,has_internal_links,is_pinned&source_id=eq.${sourceId}&order=source_message_id.asc`);
   const uniqueIds = new Set(messages.map((m) => Number(m.source_message_id))).size;
   const totalAfter = await count(TABLES.sourceMessages, `source_id=eq.${sourceId}`);
   if (messages.length !== total || uniqueIds !== total || totalAfter !== total) {
@@ -118,19 +124,37 @@ export default async function handler(req, res) {
   }
   const selected = plan.selected;
   if (!selected.length) return json(res, 409, { ok: false, error: 'clone_range_empty' });
-  if (selected.length > CLONE_HARD_MAX_MESSAGES) {
-    return json(res, 409, { ok: false, error: 'clone_exceeds_hard_limit', source_messages: selected.length, hard_limit: CLONE_HARD_MAX_MESSAGES });
+
+  let units;
+  let rewriteIds;
+  let appendInfo = null;
+  if (append) {
+    const ctx = await loadAppendContext(sourceId, destinationId);
+    const set = planAppend(selected, ctx.mapped, { copyPartialAlbums: body.copy_partial_albums === true });
+    const copyIds = new Set(set.copy.flat());
+    rewriteIds = appendRewriteIds({ copyIds, messages, links: ctx.links, mapped: ctx.mapped, earlier: ctx.earlier });
+    if (!set.copy.length && !rewriteIds.length) return json(res, 409, { ok: false, error: 'clone_nothing_missing', already_units: set.already, partial_albums: set.partial.length });
+    units = set.copy;
+    appendInfo = { copy_ids: [...copyIds].sort((a, b) => a - b), already_units: set.already, partial_albums: set.partial, late_units: set.late, copy_partial_albums: body.copy_partial_albums === true };
+  } else {
+    units = toUnits(selected);
+    rewriteIds = selected.filter((m) => m.has_internal_links).map((m) => Number(m.source_message_id));
   }
-  if (selected.length > maxMessages) {
-    return json(res, 409, { ok: false, error: 'clone_exceeds_confirmed_count', source_messages: selected.length, max_messages: maxMessages });
+  const postCount = units.reduce((n, u) => n + u.length, 0);
+  if (postCount > CLONE_HARD_MAX_MESSAGES) {
+    return json(res, 409, { ok: false, error: 'clone_exceeds_hard_limit', source_messages: postCount, hard_limit: CLONE_HARD_MAX_MESSAGES });
+  }
+  if (postCount > maxMessages) {
+    return json(res, 409, { ok: false, error: 'clone_exceeds_confirmed_count', source_messages: postCount, max_messages: maxMessages });
   }
   // Auto-run only when the Owner switched it on (DB flag); otherwise the job runs manually, per job.
   const [settings] = await select(TABLES.settings, 'select=clone_auto_run_enabled,clone_index_enabled&singleton=eq.true&limit=1').catch(() => []);
   const autoRun = settings?.clone_auto_run_enabled === true;
   const options = { range: plan.range, range_expanded: plan.expanded, index: body.index === true && settings?.clone_index_enabled === true };
+  if (appendInfo) Object.assign(options, { scope: 'missing', ...appendInfo });
   const snapshotMax = Number(selected[selected.length - 1].source_message_id);
-  const jobRow = { source_id: source.id, destination_id: destination.id, mode: 'full_clone', status: 'queued' };
-  if (autoRun || plan.range || options.index) Object.assign(jobRow, { auto_run: autoRun, options, snapshot_high_watermark: snapshotMax });
+  const jobRow = { source_id: source.id, destination_id: destination.id, mode: append ? 'append' : 'full_clone', status: 'queued' };
+  if (autoRun || plan.range || options.index || append) Object.assign(jobRow, { auto_run: autoRun, options, snapshot_high_watermark: snapshotMax });
   const [job] = await insert(TABLES.cloneJobs, jobRow);
 
   // Close the check-then-insert race without a migration: two requests that both passed the open-item check
@@ -147,11 +171,12 @@ export default async function handler(req, res) {
     await patch(TABLES.destinations, `id=eq.${destinationId}&source_id=is.null`, { source_id: source.id, updated_at: new Date().toISOString() }, { returning: false });
   }
 
-  const copyItems = buildCopyItems(job.id, selected);
-  const rewriteItems = selected.filter((m) => m.has_internal_links).map((m) => ({
-    job_id: job.id, source_message_id: m.source_message_id, source_message_ids: [Number(m.source_message_id)], phase: 'rewrite', status: 'queued'
+  const copyItems = units.map((ids) => unitItem(job.id, ids));
+  const rewriteItems = rewriteIds.map((id) => ({
+    job_id: job.id, source_message_id: id, source_message_ids: [id], phase: 'rewrite', status: 'queued'
   }));
-  const pinItems = selected.filter((m) => m.is_pinned).map((m) => ({
+  const copied = new Set(units.flat());
+  const pinItems = selected.filter((m) => m.is_pinned && copied.has(Number(m.source_message_id))).map((m) => ({
     job_id: job.id, source_message_id: m.source_message_id, source_message_ids: [Number(m.source_message_id)], phase: 'pin', status: 'queued'
   }));
   // One insert = one transaction: a job never gets only part of its items (a partial job would finish
@@ -170,7 +195,9 @@ export default async function handler(req, res) {
     ok: true,
     job_id: job.id,
     snapshot_max_source_message_id: snapshotMax,
-    source_messages: selected.length,
+    source_messages: postCount,
+    scope: append ? 'missing' : null,
+    ...(appendInfo ? { already_units: appendInfo.already_units, partial_albums: appendInfo.partial_albums.length, late_units: appendInfo.late_units } : {}),
     range: plan.range,
     range_expanded: plan.expanded,
     auto_run: autoRun,

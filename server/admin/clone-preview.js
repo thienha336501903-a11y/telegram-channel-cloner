@@ -3,7 +3,8 @@ import { json, method, readJson } from '../../lib/http.js';
 import { count, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
-import { countUnits, linksLeavingRange, selectRange } from '../../lib/clone-plan.js';
+import { appendRewriteIds, countUnits, linksLeavingRange, planAppend, selectRange } from '../../lib/clone-plan.js';
+import { loadAppendContext } from './clone.js';
 
 // Read-only wizard preview: what a clone of this source (and range) into this destination would do.
 export default async function handler(req, res) {
@@ -20,6 +21,8 @@ export default async function handler(req, res) {
     selectAll(TABLES.internalLinks, `select=source_message_db_id,source_message_id&source_id=eq.${sourceId}&order=id.asc`).catch(() => []),
     select(TABLES.readerJobs, `select=status,completed_at,message_count,created_at&source_id=eq.${sourceId}&order=created_at.desc&limit=1`).catch(() => [])
   ]);
+  const append = body.scope === 'missing';
+  if (append && (body.range || !body.destination_id)) return json(res, 400, { ok: false, error: 'clone_range_invalid' });
   let plan;
   try {
     plan = selectRange(messages, body.range || null);
@@ -60,15 +63,37 @@ export default async function handler(req, res) {
     }
   }
 
+  // Clone bổ sung: counts describe only what would be posted now.
+  let selected = plan.selected;
+  let appendInfo = null;
+  let leavingLinks = links || [];
+  if (append) {
+    const ctx = await loadAppendContext(sourceId, encodeURIComponent(body.destination_id));
+    const set = planAppend(plan.selected, ctx.mapped, { copyPartialAlbums: body.copy_partial_albums === true });
+    const copyIds = new Set(set.copy.flat());
+    selected = plan.selected.filter((m) => copyIds.has(Number(m.source_message_id)));
+    const rewrites = appendRewriteIds({ copyIds, messages, links: links || [], mapped: ctx.mapped, earlier: ctx.earlier });
+    // A link to a post the destination already holds resolves to it: not "leaving".
+    leavingLinks = leavingLinks.filter((l) => !ctx.mapped.has(Number(l.source_message_id)));
+    appendInfo = {
+      already_units: set.already,
+      partial_albums: set.partial,
+      late_units: set.late,
+      relink_old_posts: rewrites.filter((id) => !copyIds.has(id)).length
+    };
+  }
+
   json(res, 200, {
     ok: true,
     allowlisted: isReaderChannelAllowed(source),
     reader,
+    scope: append ? 'missing' : null,
     range: plan.range,
     range_expanded: plan.expanded,
-    ...countUnits(plan.selected),
-    links_leaving_range: linksLeavingRange(plan.selected, links || [], known),
-    pinned_posts: plan.selected.filter((m) => m.is_pinned).length,
+    ...countUnits(selected),
+    links_leaving_range: linksLeavingRange(selected, leavingLinks, known),
+    pinned_posts: selected.filter((m) => m.is_pinned).length,
+    append: appendInfo,
     destination
   });
 }
