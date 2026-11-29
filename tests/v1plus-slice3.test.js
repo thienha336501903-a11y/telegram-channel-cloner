@@ -162,3 +162,32 @@ test('engine in an append job: a target outside the copy set is removed at once;
   assert.equal(edits[0].text, `A ${DEFERRED_LINK_TEXT} B ${DEFERRED_LINK_TEXT}`);
   assert.equal(r2.status, 'queued', 'target 9 is in the copy set: wait for it');
 });
+
+test('engine keeps source order: a later copy waits while an earlier copy of the job is rate limited', async (t) => {
+  withSupabaseEnv(t, { TELEGRAM_BOT_TOKEN: 'test-token', CLONE_MIN_DESTINATION_DELAY_MS: '1000' });
+  const { runTick } = await import('../lib/engine.js');
+  const db = fakeDb({
+    tgcloner_settings: [{ singleton: true, scheduler_enabled: true, clone_auto_run_enabled: true }],
+    tgcloner_sources: [{ id: SRC, chat_id: '-1001', username: null }],
+    tgcloner_destinations: [{ id: DST, chat_id: '-1002', source_id: SRC }],
+    tgcloner_source_messages: [1, 2].map((n) => ({ id: `m${n}`, source_id: SRC, source_message_id: n, text: 'x', text_entities: [] })),
+    tgcloner_message_mappings: [],
+    tgcloner_destination_indexes: [],
+    tgcloner_clone_jobs: [{ id: JOB, source_id: SRC, destination_id: DST, status: 'running', mode: 'append', auto_run: true, options: { scope: 'missing', copy_ids: [1, 2] } }],
+    tgcloner_clone_job_items: [1, 2].map((n) => ({ id: `c${n}`, job_id: JOB, phase: 'copy', status: 'queued', source_message_id: n, source_message_ids: [n], attempts: 0, created_at: `2026-11-29T00:00:0${n}Z` }))
+  });
+  const sends = [];
+  global.fetch = async (url, init = {}) => {
+    if (new URL(String(url)).host === 'api.telegram.org') {
+      sends.push(JSON.parse(init.body));
+      return Response.json({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 5', parameters: { retry_after: 5 } }, { status: 429 });
+    }
+    return db.fetch(url, init);
+  };
+  await runTick({ autoOnly: true });
+  const [c1, c2] = ['c1', 'c2'].map((id) => db.tables.tgcloner_clone_job_items.find((i) => i.id === id));
+  assert.equal(sends.length, 1, 'only the first copy reached Telegram');
+  assert.equal(c1.error_code, 'telegram_rate_limited');
+  assert.equal(c2.status, 'queued');
+  assert.equal(c2.error_code, 'waiting_earlier_post');
+});

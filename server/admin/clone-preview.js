@@ -16,10 +16,11 @@ export default async function handler(req, res) {
   const [source] = await select(TABLES.sources, `select=id,chat_id,title,username&id=eq.${sourceId}&limit=1`);
   if (!source) return json(res, 404, { ok: false, error: 'source_not_found' });
 
-  const [messages, links, readerJobs] = await Promise.all([
+  const [messages, links, readerJobs, settingsRows] = await Promise.all([
     selectAll(TABLES.sourceMessages, `select=id,source_message_id,media_group_id,has_internal_links,is_pinned&source_id=eq.${sourceId}&order=source_message_id.asc`),
     selectAll(TABLES.internalLinks, `select=source_message_db_id,source_message_id&source_id=eq.${sourceId}&order=id.asc`).catch(() => []),
-    select(TABLES.readerJobs, `select=status,completed_at,message_count,created_at&source_id=eq.${sourceId}&order=created_at.desc&limit=1`).catch(() => [])
+    select(TABLES.readerJobs, `select=status,completed_at,message_count,created_at&source_id=eq.${sourceId}&order=created_at.desc&limit=1`).catch(() => []),
+    select(TABLES.settings, 'select=clone_index_enabled&singleton=eq.true&limit=1').catch(() => [])
   ]);
   const append = body.scope === 'missing';
   if (append && (body.range || !body.destination_id)) return json(res, 400, { ok: false, error: 'clone_range_invalid' });
@@ -88,6 +89,7 @@ export default async function handler(req, res) {
     allowlisted: isReaderChannelAllowed(source),
     reader,
     scope: append ? 'missing' : null,
+    index_available: settingsRows?.[0]?.clone_index_enabled === true,
     range: plan.range,
     range_expanded: plan.expanded,
     ...countUnits(selected),

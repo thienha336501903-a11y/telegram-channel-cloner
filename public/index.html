@@ -83,7 +83,7 @@ function expectedWebhookUrl(){return location.origin.replace(/\/$/,'')+'/api/tel
 function renderWebhookStatus(info){const button=$('#setupWebhook');if(!button)return;const actual=String(info?.url||'').replace(/\/$/,'');const expected=expectedWebhookUrl();const connected=actual===expected;button.disabled=connected;button.classList.toggle('connected',connected);button.classList.toggle('secondary',!connected);button.textContent=connected?'✓ Đã kết nối Webhook':'Kết nối Webhook';button.title=connected?`Webhook đang nhận bài tại ${expected}`:(actual?`Webhook hiện đang trỏ tới ${actual}. Bấm để kết nối lại ${expected}.`:'Webhook chưa được kết nối.');}
 async function loadWebhookStatus(){const button=$('#setupWebhook');if(button){button.disabled=true;button.classList.remove('connected');button.classList.add('secondary');button.textContent='Đang kiểm tra Webhook…';button.title='Đang lấy trạng thái thật từ Telegram';}try{const result=await api('/api/admin/webhook');renderWebhookStatus(result.webhook)}catch(error){if(button){button.disabled=false;button.textContent='Kết nối Webhook';button.title='Không kiểm tra được trạng thái hiện tại. Bấm để thử kết nối Webhook.';}}}
 function amount(n){return Number(n||0).toLocaleString('vi-VN')}
-const CLONE_ERRORS={resolve_album_needs_each_link:'Đây là album: hãy dán link của từng bài trong album, cách nhau dấu phẩy.',resolve_conflicts_with_mapping:'Bài này đã được ghi nhận với một bài đích khác. Kiểm tra lại link.',clone_exceeds_hard_limit:'Kênh nguồn quá lớn cho một lần Clone. Chưa hỗ trợ Clone kênh lớn theo đợt.',clone_exceeds_confirmed_count:'Số bài thật của kênh nguồn lớn hơn số bạn vừa xem. Tải lại trang rồi thử lại.',clone_source_changed:'Kênh nguồn vừa thay đổi. Hãy quay lại bước 1 để kiểm tra lại.',clone_source_empty:'Kênh nguồn chưa có bài nào.',clone_range_empty:'Phạm vi này không có bài nào.',clone_range_invalid:'Phạm vi không hợp lệ. Hãy nhập lại số bài.',clone_job_already_active:'Kênh đích đang có một bản Clone chưa xong.',destination_is_source:'Kênh đích đang là kênh nguồn: không thể Clone vào chính nó.',destination_bound_to_other_source:'Kênh đích đã gắn với một kênh nguồn khác.',destination_has_other_source_posts:'Kênh đích đã có bài sao chép từ kênh nguồn khác.',destination_has_unclear_posts:'Kênh đích có bài chưa rõ kết quả. Hãy kiểm tra các bài đó trước.',reader_channel_not_allowlisted:'Kênh nguồn không nằm trong danh sách cho phép.',max_messages_invalid:'Số bài xác nhận không hợp lệ.',clone_items_insert_failed:'Tạo bản Clone thất bại. Thử lại.',destination_ref_invalid:'Link hoặc tên kênh không hợp lệ. Hãy dán link 1 bài trong kênh đích.',destination_invite_link_not_supported:'Link mời tham gia không dùng được. Hãy dán link 1 bài trong kênh.',destination_not_visible_to_bot:'Bot chưa có trong kênh này. Thêm bot làm quản trị viên rồi bấm Kiểm tra lại.',destination_must_be_channel:'Đích phải là một kênh, không phải nhóm hay cuộc trò chuyện.',destination_cannot_equal_source:'Kênh đích không được trùng kênh nguồn.',destination_index_in_progress:'Đang tạo phụ lục, chưa thử lại được. Đợi một lúc rồi thử lại.',repost_confirm_required:'Cần gõ đúng DANG LAI để đăng lại.',resolve_link_not_in_destination:'Link này không thuộc kênh đích.',item_not_resolvable:'Bài này không còn cần kiểm tra.',job_id_required:'Thiếu mã bản Clone.',clone_nothing_missing:'Kênh đích đã có đủ bài của nguồn này, không còn bài nào thiếu.'};
+const CLONE_ERRORS={resolve_album_needs_each_link:'Đây là album: hãy dán link của từng bài trong album, cách nhau dấu phẩy.',resolve_conflicts_with_mapping:'Bài này đã được ghi nhận với một bài đích khác. Kiểm tra lại link.',clone_exceeds_hard_limit:'Kênh nguồn quá lớn cho một lần Clone. Chưa hỗ trợ Clone kênh lớn theo đợt.',clone_exceeds_confirmed_count:'Số bài thật của kênh nguồn lớn hơn số bạn vừa xem. Tải lại trang rồi thử lại.',clone_source_changed:'Kênh nguồn vừa thay đổi. Hãy quay lại bước 1 để kiểm tra lại.',clone_source_empty:'Kênh nguồn chưa có bài nào.',clone_range_empty:'Phạm vi này không có bài nào.',clone_range_invalid:'Phạm vi không hợp lệ. Hãy nhập lại số bài.',clone_job_already_active:'Kênh đích đang có một bản Clone chưa xong.',destination_is_source:'Kênh đích đang là kênh nguồn: không thể Clone vào chính nó.',destination_bound_to_other_source:'Kênh đích đã gắn với một kênh nguồn khác.',destination_has_other_source_posts:'Kênh đích đã có bài sao chép từ kênh nguồn khác.',destination_has_unclear_posts:'Kênh đích có bài chưa rõ kết quả. Hãy kiểm tra các bài đó trước.',reader_channel_not_allowlisted:'Kênh nguồn không nằm trong danh sách cho phép.',max_messages_invalid:'Số bài xác nhận không hợp lệ.',clone_items_insert_failed:'Tạo bản Clone thất bại. Thử lại.',destination_ref_invalid:'Link hoặc tên kênh không hợp lệ. Hãy dán link 1 bài trong kênh đích.',destination_invite_link_not_supported:'Link mời tham gia không dùng được. Hãy dán link 1 bài trong kênh.',destination_not_visible_to_bot:'Bot chưa có trong kênh này. Thêm bot làm quản trị viên rồi bấm Kiểm tra lại.',destination_must_be_channel:'Đích phải là một kênh, không phải nhóm hay cuộc trò chuyện.',destination_cannot_equal_source:'Kênh đích không được trùng kênh nguồn.',destination_index_in_progress:'Đang tạo phụ lục, chưa thử lại được. Đợi một lúc rồi thử lại.',repost_confirm_required:'Cần gõ đúng DANG LAI để đăng lại.',resolve_link_not_in_destination:'Link này không thuộc kênh đích.',item_not_resolvable:'Bài này không còn cần kiểm tra.',job_id_required:'Thiếu mã bản Clone.',clone_nothing_missing:'Kênh đích đã có đủ bài của nguồn này, không còn bài nào thiếu.',index_disabled:'Phụ lục chưa được bật.',index_waiting_copies:'Còn bài đang sao chép, phụ lục sẽ chạy sau.',index_blocked_needs_check:'Có bài cần kiểm tra: xử lý xong rồi mới tạo phụ lục.',index_blocked_live_mirror:'Kênh đang bật đồng bộ trực tiếp: không tạo phụ lục.',index_waiting_other_jobs:'Kênh đích đang có bản Clone khác chạy, phụ lục chờ.',index_unchanged:'Phụ lục hiện tại đã đúng, không cần đăng lại.',index_posting_conflict:'Kênh đang đăng một phụ lục khác.',index_already_started:'Phụ lục đã được tạo.',index_abandon_needs_pause:'Hãy Tạm dừng trước khi bỏ bản phụ lục dở.',index_item_processing:'Phụ lục đang được đăng, đợi một lúc.'};
 function progressPercent(row){
   if(!Number(row?.destinations) || Number(row?.open_manifests)>0)return null;
   const total=Number(row.known_units||0),done=Number(row.completed_units||0);
@@ -219,7 +219,7 @@ const previewApi=body=>postApi('/api/admin/clone-preview',body);
 const STATE_LABEL={running:'Đang chạy',active:'Đang chạy',pending:'Đang chạy',paused:'Tạm dừng',needs_check:'Cần kiểm tra',complete:'Hoàn tất',done:'Hoàn tất',partial:'Hoàn tất một phần',failed:'Thất bại'};
 const STATE_CLASS={complete:'ok',done:'ok',failed:'bad',partial:'warn',needs_check:'warn',paused:'warn'};
 const statePill=s=>`<span class="pill ${STATE_CLASS[s]||''}">${esc(STATE_LABEL[s]||s||'—')}</span>`;
-const PHASE_LABEL={copy:'Sao chép',rewrite:'Sửa link',pin:'Ghim'};
+const PHASE_LABEL={copy:'Sao chép',rewrite:'Sửa link',pin:'Ghim',index_post:'Phụ lục',index_finalize:'Đối chiếu'};
 const ERR_FRIENDLY={telegram_rate_limited:'Telegram yêu cầu nghỉ, sẽ tự thử lại',source_deleted:'Bài đã bị xoá ở kênh nguồn — bỏ qua',destination_permission_lost:'Bot mất quyền ở kênh đích — đã tạm dừng',link_deferred:'Link tới bài ngoài phạm vi đã được gỡ tạm',link_target_missing:'Link tới bài không có trong nguồn đã được gỡ',destination_index_in_progress:'Đang tạo phụ lục, bài này chờ',duplicate_of_unresolved:'Bỏ qua vì đang chờ kiểm tra bài trùng',ambiguous_send:'Không chắc đã đăng — cần kiểm tra',mapping_write_failed_after_send:'Không chắc đã đăng — cần kiểm tra',ambiguous_stuck_after_send:'Không chắc đã đăng — cần kiểm tra',telegram_rejected:'Telegram từ chối',pre_send_context:'Lỗi tạm trước khi gửi, sẽ thử lại'};
 const friendly=(code,last)=>ERR_FRIENDLY[code]||String(last||code||'Lỗi chưa rõ');
 const idsText=ids=>(ids||[]).slice(0,10).map(i=>'#'+i).join(', ')+((ids||[]).length>10?'…':'');
@@ -235,7 +235,7 @@ async function loadCloneJobs(){
 // Wizard
 const W={};
 function openWizard(destId=''){
-  Object.assign(W,{step:1,sourceId:'',src:null,destId,dest:null,destCheck:null,mode:'all',partial:false,from:'',to:'',prev:null,rangeErr:'',rangeBusy:false,msg:'',busy:false,seq:0,ref:''});
+  Object.assign(W,{step:1,sourceId:'',src:null,destId,dest:null,destCheck:null,mode:'all',partial:false,index:false,from:'',to:'',prev:null,rangeErr:'',rangeBusy:false,msg:'',busy:false,seq:0,ref:''});
   $('#wizard').hidden=false;renderWizard();
 }
 function closeWizard(){$('#wizard').hidden=true;load()}
@@ -340,11 +340,12 @@ async function checkDest(){
 // Bước 3
 function wz3(){
   const total=W.dest?.p?.posts??0,held=Number(W.dest?.p?.destination?.already_copied_from_this_source||0);
+  const indexOk=W.dest?.p?.index_available===true&&!W.dest?.p?.destination?.live_mirror_on;if(!indexOk)W.index=false;
   return `<label class="pick"><input type="radio" name="wzmode" value="all" ${W.mode==='all'?'checked':''}><span>Toàn bộ (${esc(amount(total))} bài)</span></label>
 ${held>0?`<label class="pick"><input type="radio" name="wzmode" value="missing" ${W.mode==='missing'?'checked':''}><span>Chỉ bài còn thiếu (kênh đích đã có ${esc(amount(held))} bài từ nguồn này)</span></label>`:''}
 <label class="pick"><input type="radio" name="wzmode" value="range" ${W.mode==='range'?'checked':''}><span>Từ bài <input id="wzFrom" class="num" type="number" min="1" value="${esc(W.from)}"> đến bài <input id="wzTo" class="num" type="number" min="1" value="${esc(W.to)}"></span></label>
 <div id="wzRange" style="margin:10px 0"></div>
-<label class="pick muted"><input type="checkbox" disabled><span>Tạo phụ lục cuối kênh (sắp có)</span></label>`;
+${indexOk?`<label class="pick"><input type="checkbox" id="wzIndex" ${W.index?'checked':''}><span>Tạo phụ lục cuối kênh (mục lục có link tới từng bài, ghim lên đầu)</span></label>`:`<label class="pick muted"><input type="checkbox" disabled><span>Tạo phụ lục cuối kênh (${W.dest?.p?.destination?.live_mirror_on?'kênh đang bật đồng bộ trực tiếp':'chưa bật'})</span></label>`}`;
 }
 function rangeHtml(){
   if(W.rangeBusy)return '<div class="sub">Đang tính…</div>';
@@ -392,12 +393,12 @@ function widenRange(){
 // Bước 4
 function wz4(){
   const p=W.prev,d=W.dest?.p?.destination;
-  return `<div><b>${esc(srcTitle(W.sourceId))}</b> → <b>${esc(d?.title||dstTitle(W.destId))}</b></div><div style="margin:6px 0">${esc(amount(p.posts))} bài (${esc(amount(p.units))} lượt đăng)${p.scope==='missing'?' · chỉ bài còn thiếu':p.range?` · bài ${esc(p.range.from)}–${esc(p.range.to)}`:' · toàn bộ'}</div><div class="warn-text"><b>Bài sẽ được ĐĂNG THẬT vào kênh đích. Kênh nguồn không bị thay đổi.</b></div>`;
+  return `<div><b>${esc(srcTitle(W.sourceId))}</b> → <b>${esc(d?.title||dstTitle(W.destId))}</b></div><div style="margin:6px 0">${esc(amount(p.posts))} bài (${esc(amount(p.units))} lượt đăng)${p.scope==='missing'?' · chỉ bài còn thiếu':p.range?` · bài ${esc(p.range.from)}–${esc(p.range.to)}`:' · toàn bộ'}${W.index?' · tạo phụ lục cuối kênh':''}</div><div class="warn-text"><b>Bài sẽ được ĐĂNG THẬT vào kênh đích. Kênh nguồn không bị thay đổi.</b></div>`;
 }
 async function startClone(){
   const p=W.prev;if(W.busy||!p)return;W.busy=true;W.msg='';updateNav();
   try{
-    const r=await postApi('/api/admin/clone',{source_id:W.sourceId,destination_id:W.destId,max_messages:Math.max(1,p.posts),...(p.scope==='missing'?{scope:'missing',copy_partial_albums:W.partial}:p.range?{range:{from:p.range.from,to:p.range.to}}:{})});
+    const r=await postApi('/api/admin/clone',{source_id:W.sourceId,destination_id:W.destId,max_messages:Math.max(1,p.posts),index:W.index===true,...(p.scope==='missing'?{scope:'missing',copy_partial_albums:W.partial}:p.range?{range:{from:p.range.from,to:p.range.to}}:{})});
     W.busy=false;$('#wizard').hidden=true;await Promise.all([load(),loadCloneJobs()]);openJob(r.job_id);return;
   }catch(e){
     W.msg=`<div class="warn-text">${esc(errText(e))}${e.data?.job_id?` <button type="button" class="link-btn" data-openjob="${esc(e.data.job_id)}">Xem bản Clone đó</button>`:''}</div>`;
@@ -416,6 +417,7 @@ $('#wizard').addEventListener('change',e=>{
   else if(t.id==='wzDestSel'){W.destCheck=null;W.destId=t.value;W.dest=null;if(t.value)loadDestPreview();else{W.seq++;paintDest()}}
   else if(t.name==='wzmode'){W.mode=t.value;loadRange()}
   else if(t.id==='wzPartial'){W.partial=t.checked;loadRange()}
+  else if(t.id==='wzIndex'){W.index=t.checked}
 });
 $('#wizard').addEventListener('input',e=>{if(e.target.id==='wzFrom'||e.target.id==='wzTo')rangeInput()});
 $('#wizard').addEventListener('click',e=>{
@@ -456,7 +458,7 @@ function renderJob(d){
   const finished=['complete','partial','failed'].includes(st);
   const att=p.attention||[],checks=att.filter(needsCheck),others=att.filter(a=>!needsCheck(a));
   const phases=Object.entries(PHASE_LABEL).map(([k,n])=>{const x=p.phases?.[k]||{};return `<tr><td>${n}</td><td>${amount(x.done)}/${amount(x.total)}</td><td>chờ ${amount(x.queued)} · đang chạy ${amount(x.processing)} · lỗi ${amount(x.failed)} · bỏ qua ${amount(x.skipped)} · cần kiểm tra ${amount(x.needs_check)}</td></tr>`}).join('')
-    +'<tr class="muted"><td>Phụ lục</td><td colspan="2">sắp có</td></tr><tr class="muted"><td>Đối chiếu</td><td colspan="2">sắp có</td></tr>';
+    +(p.index?'':'<tr class="muted"><td>Phụ lục</td><td colspan="2">không chọn</td></tr>');
   const cur=[...new Set((p.current||[]).flatMap(x=>x.source_message_ids||[]))];
   const stalled=Boolean(r&&(r.runner_warning||r.runner_stalled_at));
   const runner=j.auto_run?`<div class="sub">Tự chạy${stalled?' · <span class="warn-text">Bộ chạy tự động đang gặp sự cố — có thể bấm Chạy nhịp</span>':''}</div>`:'<div class="sub">Chạy tay: bấm "Chạy 1 nhịp" để đăng tiếp.</div>';
@@ -465,7 +467,9 @@ function renderJob(d){
     st==='running'?'<button class="secondary" data-jobact="pause">Tạm dừng</button>':'',
     st==='paused'?'<button class="primary" data-jobact="resume">Tiếp tục</button>':'',
     Number(c.failed)>0?`<button class="secondary" data-jobact="retry_failed" ${retryBlocked?'disabled title="Đang tạo phụ lục, chưa thử lại được"':''}>Thử lại bài lỗi</button>`:'',
-    (!j.auto_run||stalled)&&!finished?'<button class="danger" data-jobact="run_once">Chạy 1 nhịp</button>':''
+    (!j.auto_run||stalled)&&!finished?'<button class="danger" data-jobact="run_once">Chạy 1 nhịp</button>':'',
+    p.index?.state==='not_started'&&!Number(c.open)?'<button class="primary" data-jobact="index_start">Tạo phụ lục</button>':'',
+    p.index?.state==='posting'&&st==='paused'?'<button class="danger" data-jobact="index_abandon">Bỏ bản phụ lục dở</button>':''
   ].join('');
   const cards=checks.map(a=>`<div class="progress-row"><div>Không chắc bài ${esc(idsText(a.source_message_ids))} đã được đăng chưa. Mở kênh đích kiểm tra.</div><div class="actions" style="margin-top:8px"><button class="primary" data-resolve="exists" data-item="${esc(a.id)}">Đã có — dán link bài</button><button class="danger" data-resolve="repost" data-item="${esc(a.id)}">Chưa có — đăng lại</button></div></div>`).join('');
   const logRows=[...others.map(a=>`${PHASE_LABEL[a.phase]||''} ${idsText(a.source_message_ids)}: ${friendly(a.error_code,a.last_error)}`),...(p.waiting||[]).map(w=>`${PHASE_LABEL[w.phase]||''}: ${friendly(w.error_code)}`)].slice(0,50);
@@ -483,6 +487,15 @@ async function jobAction(body){
   catch(e){if(e.message==='destination_index_in_progress')jobView.retryBlocked=true;alert(errText(e))}
   await refreshJob();loadCloneJobs();
 }
+async function startIndex(){
+  try{await postApi('/api/admin/clone-job',{job_id:jobView.id,action:'index_start'})}
+  catch(e){
+    if(e.message!=='index_blocked_missing_copies'){alert(errText(e));return refreshJob()}
+    if(!confirm(`Có ${e.data?.missing||'một số'} bài chưa sao chép được. Vẫn đăng phụ lục thiếu các mục đó?`))return;
+    try{await postApi('/api/admin/clone-job',{job_id:jobView.id,action:'index_start',allow_missing:true})}catch(e2){alert(errText(e2))}
+  }
+  await refreshJob();loadCloneJobs();
+}
 async function resolveItem(item,resolution){
   if(resolution==='exists'){const raw=(window.prompt('Dán link bài đã có trong kênh đích (ví dụ https://t.me/c/123456/45). Album: dán link từng bài, cách nhau dấu phẩy.')||'').trim();if(!raw)return;const links=raw.split(/[s,]+/).filter(Boolean);return jobAction({action:'resolve',item_id:item,resolution:'exists',links})}
   if(window.prompt('Bài sẽ được đăng lại thật vào kênh đích. Gõ DANG LAI để xác nhận:')!=='DANG LAI')return;
@@ -492,7 +505,13 @@ $('#jobView').addEventListener('click',e=>{
   const t=e.target;
   if(t.id==='closeJob'){jobView.id='';$('#jobView').hidden=true;return}
   const a=t.closest('button[data-jobact]');
-  if(a){if(a.dataset.jobact==='run_once'&&!confirm('Chạy 1 nhịp sẽ ĐĂNG BÀI THẬT vào kênh đích. Tiếp tục?'))return;return jobAction({action:a.dataset.jobact})}
+  if(a){
+    const act=a.dataset.jobact;
+    if(act==='run_once'&&!confirm('Chạy 1 nhịp sẽ ĐĂNG BÀI THẬT vào kênh đích. Tiếp tục?'))return;
+    if(act==='index_abandon'&&!confirm('Bỏ bản phụ lục đang đăng dở? Các phần đã đăng sẽ được sửa thành lời chỉ tới mục lục hiện tại (không xoá bài).'))return;
+    if(act==='index_start')return startIndex();
+    return jobAction({action:act});
+  }
   const r=t.closest('button[data-resolve]');if(r)resolveItem(r.dataset.item,r.dataset.resolve);
 });
 $('#cloneJobs').addEventListener('click',e=>{const b=e.target.closest('button[data-openjob]');if(b)openJob(b.dataset.openjob)});

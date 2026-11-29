@@ -6,6 +6,7 @@ import { ensureRunnerScheduled, updateJobStatus } from '../../lib/repository.js'
 import { runTick } from '../../lib/engine.js';
 import { normalizeTelegramSourceRef } from '../../lib/links.js';
 import { isLegacyUnclear } from '../../lib/clone-plan.js';
+import { abandonIndex, maybeStartIndex } from '../../lib/clone-index-engine.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AMBIGUOUS = new Set(['ambiguous_send', 'mapping_write_failed_after_send', 'ambiguous_stuck_after_send']);
@@ -37,11 +38,22 @@ export function summarize(job, items) {
   const linkMissing = items.filter((i) => i.phase === 'rewrite' && i.error_code === 'link_target_missing').length;
   const deferredByRange = items.reduce((n, i) => n + (i.result?.deferred_by_range?.length || 0), 0);
   const permissionLost = items.some((i) => i.error_code === 'destination_permission_lost' && i.status === 'failed');
+  const indexItems = items.filter((i) => String(i.phase).startsWith('index_'));
+  const index = job.options?.index ? {
+    state: !indexItems.length ? 'not_started'
+      : indexItems.some((i) => i.phase === 'index_finalize' && i.status === 'done') ? 'current'
+        : indexItems.some((i) => i.status === 'queued' || i.status === 'processing') ? 'posting' : 'stopped'
+  } : null;
   let state;
   if (job.status === 'paused' && !permissionLost) state = 'paused';
-  else if (needsCheck > 0 || permissionLost) state = open > 0 && !permissionLost ? 'running' : 'needs_check';
+  // The appendix finalize step only waits for its parts: it does not make an unclear job "running".
+  else if (needsCheck > 0 || permissionLost) {
+    const working = items.filter((i) => (i.status === 'queued' || i.status === 'processing') && i.phase !== 'index_finalize').length;
+    state = working > 0 && !permissionLost ? 'running' : 'needs_check';
+  }
   else if (open > 0) state = 'running';
   else if (posts.units_total > 0 && posts.units_done === 0) state = 'failed';
+  else if (index?.state === 'not_started') state = 'partial'; // an appendix was asked for and is not there
   else if (failed + skipped + linkMissing === 0) state = 'complete';
   else state = 'partial';
   return {
@@ -50,6 +62,7 @@ export function summarize(job, items) {
     posts,
     phases,
     counts: { open, needs_check: needsCheck, failed, skipped, link_missing: linkMissing, deferred_links_by_range: deferredByRange },
+    index,
     confirmed_once: posts.units_done,
     previously_unclear: items.filter((i) => AMBIGUOUS.has(i.error_code) || i.result?.resolution).length,
     current: items.filter((i) => i.status === 'processing').map((i) => ({ phase: i.phase, source_message_ids: ids(i) })),
@@ -70,6 +83,42 @@ function destinationPostId(link, destination) {
     : ref.kind === 'public_post' ? Boolean(destination.username) && ref.chatId.toLowerCase() === `@${String(destination.username).replace(/^@/, '').toLowerCase()}` : false;
   if (!sameChat || !ref.messageId) throw new Error('resolve_link_not_in_destination');
   return ref.messageId;
+}
+
+// An appendix part whose send was unclear: "exists" records the part's id (one link), "repost" requeues it.
+async function resolveIndexPart(res, job, item, body, now) {
+  if (item.status !== 'needs_check') return json(res, 409, { ok: false, error: 'item_not_resolvable' });
+  const [row] = await select(TABLES.destinationIndexes, `select=*&id=eq.${encodeURIComponent(item.result?.index_id)}&status=eq.posting&limit=1`);
+  if (!row) return json(res, 409, { ok: false, error: 'item_not_resolvable' });
+  const sameStatus = `id=eq.${encodeURIComponent(item.id)}&status=eq.needs_check`;
+  if (body.resolution === 'exists') {
+    const [destination] = await select(TABLES.destinations, `select=id,chat_id,username&id=eq.${encodeURIComponent(job.destination_id)}&limit=1`);
+    let messageId;
+    try {
+      messageId = destinationPostId(String((Array.isArray(body.links) ? body.links[0] : body.link) || ''), destination);
+    } catch {
+      return json(res, 400, { ok: false, error: 'resolve_link_not_in_destination' });
+    }
+    const ids = (row.part_message_ids || []).map(Number);
+    ids[Number(item.result.part) - 1] = messageId;
+    const updated = await patch(TABLES.destinationIndexes, `id=eq.${encodeURIComponent(row.id)}&status=eq.posting`, { part_message_ids: ids, updated_at: now });
+    if (!updated?.length) return json(res, 409, { ok: false, error: 'item_not_resolvable' });
+    // The part's text is not known from Telegram: the back link (I6) and pin check use the planned text.
+    await patch(TABLES.cloneJobItems, sameStatus, { status: 'done', result: { ...item.result, message_id: messageId, resolution: 'exists' }, finished_at: now }, { returning: false });
+    await updateJobStatus(job.id);
+    return json(res, 200, { ok: true, message_id: messageId });
+  }
+  if (body.resolution === 'repost') {
+    if (String(body.confirm || '') !== REPOST_CONFIRM) return json(res, 400, { ok: false, error: 'repost_confirm_required', confirm: REPOST_CONFIRM });
+    await patch(TABLES.cloneJobItems, sameStatus, {
+      status: 'queued', attempts: 0, retry_after: null, claim_token: null, send_started_at: null, error_code: 'manual_repost', finished_at: null,
+      result: { ...item.result, resolution: 'repost', resolved_at: now }
+    }, { returning: false });
+    await updateJobStatus(job.id);
+    if (job.auto_run) await ensureRunnerScheduled().catch(() => {});
+    return json(res, 200, { ok: true });
+  }
+  return json(res, 400, { ok: false, error: 'resolution_invalid' });
 }
 
 export default async function handler(req, res) {
@@ -110,6 +159,32 @@ export default async function handler(req, res) {
   }
   if (action === 'run_once') {
     return json(res, 200, { ok: true, ...(await runTick({ jobId })) });
+  }
+  // Appendix (design §7). Start (or start "with missing entries" after the admin agreed) once copies settled.
+  if (action === 'index_start') {
+    if (!job.options?.index) return json(res, 409, { ok: false, error: 'index_not_requested' });
+    if (body.allow_missing === true && !job.options.index_allow_missing) {
+      await patch(TABLES.cloneJobs, `id=eq.${encodeURIComponent(jobId)}`, { options: { ...job.options, index_allow_missing: true }, updated_at: now }, { returning: false });
+    }
+    const started = await maybeStartIndex(job, { allowMissing: body.allow_missing === true });
+    if (started.started) {
+      await updateJobStatus(jobId);
+      if (job.auto_run) await ensureRunnerScheduled().catch(() => {});
+    }
+    return json(res, started.started ? 200 : 409, { ok: started.started, error: started.started ? undefined : started.reason, ...started });
+  }
+  // [Bỏ bản dở]: only for a paused job; posted parts become pointers to the current appendix.
+  if (action === 'index_abandon') {
+    if (job.status !== 'paused') return json(res, 409, { ok: false, error: 'index_abandon_needs_pause' });
+    const [busy] = await select(TABLES.cloneJobItems, `select=id&job_id=eq.${encodeURIComponent(jobId)}&phase=in.(index_post,index_finalize)&status=eq.processing&limit=1`);
+    if (busy) return json(res, 409, { ok: false, error: 'index_item_processing' });
+    const result = await abandonIndex(job, { timeoutMs: 20_000 });
+    await updateJobStatus(jobId);
+    return json(res, 200, { ok: true, ...result });
+  }
+  if (action === 'resolve' && body.item_id) {
+    const [indexItem] = await select(TABLES.cloneJobItems, `select=*&id=eq.${encodeURIComponent(String(body.item_id))}&job_id=eq.${encodeURIComponent(jobId)}&phase=eq.index_post&limit=1`).catch(() => []);
+    if (indexItem) return resolveIndexPart(res, job, indexItem, body, now);
   }
 
   // Retry and resolve add new posts: never while the destination's appendix is being posted.
