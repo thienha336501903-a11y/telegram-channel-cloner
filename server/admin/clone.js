@@ -3,7 +3,7 @@ import { json, method, readJson } from '../../lib/http.js';
 import { count, insert, patch, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
-import { selectRange } from '../../lib/clone-plan.js';
+import { isLegacyUnclear, selectRange } from '../../lib/clone-plan.js';
 
 // Owner decision D7: a clone posts at most 50 messages unless the admin confirms a larger count, never more than 500.
 export const CLONE_DEFAULT_MAX_MESSAGES = 50;
@@ -87,12 +87,13 @@ export default async function handler(req, res) {
   // A post whose earlier send into this destination is unclear (needs_check, or failed by older code for a
   // manual destination check) has no mapping, so a new clone would post it again: resolve those first.
   const unclearBase = `select=id,job:${TABLES.cloneJobs}!inner(destination_id,source_id)&job.destination_id=eq.${destinationId}&job.source_id=eq.${sourceId}&phase=eq.copy&limit=1`;
-  const [[pending], [legacy], [album]] = await Promise.all([
+  const [[pending], legacyFailed] = await Promise.all([
     select(TABLES.cloneJobItems, `${unclearBase}&status=eq.needs_check`),
-    select(TABLES.cloneJobItems, `${unclearBase}&status=eq.failed&last_error=like.stuck_processing_check_destination*`),
-    select(TABLES.cloneJobItems, `${unclearBase}&status=eq.failed&last_error=like.Album copy count mismatch*`)
+    // Older code wrote failed copies without error_code; only a Telegram refusal proves nothing was posted.
+    selectAll(TABLES.cloneJobItems, `${unclearBase.replace('&limit=1', '').replace('select=id,', 'select=id,phase,status,error_code,last_error,')}&status=eq.failed&error_code=is.null&order=id.asc`)
   ]);
-  if (pending || legacy || album) return json(res, 409, { ok: false, error: 'destination_has_unclear_posts', item_id: (pending || legacy || album).id });
+  const legacy = (legacyFailed || []).find((i) => isLegacyUnclear(i));
+  if (pending || legacy) return json(res, 409, { ok: false, error: 'destination_has_unclear_posts', item_id: (pending || legacy).id });
 
   const total = await count(TABLES.sourceMessages, `source_id=eq.${sourceId}`);
   if (total === 0) return json(res, 409, { ok: false, error: 'clone_source_empty' });
@@ -124,9 +125,9 @@ export default async function handler(req, res) {
     return json(res, 409, { ok: false, error: 'clone_exceeds_confirmed_count', source_messages: selected.length, max_messages: maxMessages });
   }
   // Auto-run only when the Owner switched it on (DB flag); otherwise the job runs manually, per job.
-  const [settings] = await select(TABLES.settings, 'select=clone_auto_run_enabled&singleton=eq.true&limit=1').catch(() => []);
+  const [settings] = await select(TABLES.settings, 'select=clone_auto_run_enabled,clone_index_enabled&singleton=eq.true&limit=1').catch(() => []);
   const autoRun = settings?.clone_auto_run_enabled === true;
-  const options = { range: plan.range, range_expanded: plan.expanded, index: body.index === true };
+  const options = { range: plan.range, range_expanded: plan.expanded, index: body.index === true && settings?.clone_index_enabled === true };
   const snapshotMax = Number(selected[selected.length - 1].source_message_id);
   const jobRow = { source_id: source.id, destination_id: destination.id, mode: 'full_clone', status: 'queued' };
   if (autoRun || plan.range || options.index) Object.assign(jobRow, { auto_run: autoRun, options, snapshot_high_watermark: snapshotMax });

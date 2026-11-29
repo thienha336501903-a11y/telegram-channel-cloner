@@ -5,6 +5,7 @@ import { TABLES } from '../../lib/tables.js';
 import { ensureRunnerScheduled, updateJobStatus } from '../../lib/repository.js';
 import { runTick } from '../../lib/engine.js';
 import { normalizeTelegramSourceRef } from '../../lib/links.js';
+import { isLegacyUnclear } from '../../lib/clone-plan.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AMBIGUOUS = new Set(['ambiguous_send', 'mapping_write_failed_after_send', 'ambiguous_stuck_after_send']);
@@ -116,9 +117,12 @@ export default async function handler(req, res) {
   if (posting) return json(res, 409, { ok: false, error: 'destination_index_in_progress' });
 
   if (action === 'retry_failed') {
-    const rows = await patch(TABLES.cloneJobItems, `job_id=eq.${encodeURIComponent(jobId)}&status=eq.failed&error_code=in.(${RETRYABLE.join(',')})`, {
-      status: 'queued', attempts: 0, retry_after: null, claim_token: null, send_started_at: null, error_code: 'manual_retry', finished_at: null
-    });
+    const reset = { status: 'queued', attempts: 0, retry_after: null, claim_token: null, send_started_at: null, error_code: 'manual_retry', finished_at: null };
+    const rows = [
+      ...((await patch(TABLES.cloneJobItems, `job_id=eq.${encodeURIComponent(jobId)}&status=eq.failed&error_code=in.(${RETRYABLE.join(',')})`, reset)) || []),
+      // Edits/pins only change existing posts: any failure of theirs is safe to retry.
+      ...((await patch(TABLES.cloneJobItems, `job_id=eq.${encodeURIComponent(jobId)}&status=eq.failed&phase=in.(rewrite,pin)&error_code=eq.retryable_error`, reset)) || [])
+    ];
     await updateJobStatus(jobId);
     if (job.auto_run) await ensureRunnerScheduled().catch(() => {});
     return json(res, 200, { ok: true, requeued: Array.isArray(rows) ? rows.length : 0 });
@@ -129,23 +133,31 @@ export default async function handler(req, res) {
     if (!UUID.test(itemId)) return json(res, 400, { ok: false, error: 'item_id_required' });
     const [item] = await select(TABLES.cloneJobItems, `select=*&id=eq.${encodeURIComponent(itemId)}&job_id=eq.${encodeURIComponent(jobId)}&limit=1`);
     // needs_check, or an older-code copy that was failed for a manual destination check (it may have posted).
-    const legacyUnclear = item?.status === 'failed' && /^(stuck_processing_check_destination|Album copy count mismatch)/.test(String(item.last_error || ''));
+    const legacyUnclear = isLegacyUnclear(item);
     if (!item || item.phase !== 'copy' || !(item.status === 'needs_check' || legacyUnclear)) return json(res, 409, { ok: false, error: 'item_not_resolvable' });
     const sameStatus = `id=eq.${encodeURIComponent(itemId)}&status=eq.${item.status}`;
     const sourceIds = ids(item);
 
     if (body.resolution === 'exists') {
       const [destination] = await select(TABLES.destinations, `select=id,chat_id,username&id=eq.${encodeURIComponent(job.destination_id)}&limit=1`);
-      let first;
+      // One link per post. An album may pass a single link only when the send already reported every id.
+      const links = Array.isArray(body.links) ? body.links : [body.link];
+      let given;
       try {
-        first = destinationPostId(String(body.link || ''), destination);
+        given = links.map((l) => destinationPostId(String(l || ''), destination));
       } catch {
         return json(res, 400, { ok: false, error: 'resolve_link_not_in_destination' });
       }
-      // Known ids from the send win; otherwise an album's posts are consecutive from the first one.
       const known = Array.isArray(item.result?.destination_message_ids) && item.result.destination_message_ids.length === sourceIds.length
         ? item.result.destination_message_ids.map(Number) : null;
-      const destIds = known && known[0] === first ? known : sourceIds.map((_, i) => first + i);
+      let destIds;
+      if (given.length === sourceIds.length) destIds = given;
+      else if (known && given.length === 1 && known[0] === given[0]) destIds = known;
+      else return json(res, 400, { ok: false, error: 'resolve_album_needs_each_link', posts: sourceIds.length });
+      const existing = await select(TABLES.messageMappings, `select=source_message_id,destination_message_id&source_id=eq.${encodeURIComponent(job.source_id)}&destination_id=eq.${encodeURIComponent(job.destination_id)}&source_message_id=in.(${sourceIds.join(',')})&status=eq.copied`);
+      if ((existing || []).some((m) => Number(m.destination_message_id) !== destIds[sourceIds.indexOf(Number(m.source_message_id))])) {
+        return json(res, 409, { ok: false, error: 'resolve_conflicts_with_mapping' });
+      }
       for (let i = 0; i < sourceIds.length; i++) {
         await upsert(TABLES.messageMappings, { source_id: job.source_id, source_message_id: sourceIds[i], destination_id: job.destination_id, destination_message_id: destIds[i], status: 'copied' }, { onConflict: 'source_id,source_message_id,destination_id' });
       }

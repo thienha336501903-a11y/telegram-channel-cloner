@@ -153,7 +153,7 @@ test('clone with a range: only the selected posts, album whole, destination boun
 test('clone refuses while a post into that destination is unclear (needs_check or older-code check)', async (t) => {
   withSupabaseEnv(t);
   const { default: handler } = await import('../server/admin/clone.js');
-  for (const unclear of [{ status: 'needs_check' }, { status: 'failed', last_error: 'stuck_processing_check_destination' }]) {
+  for (const unclear of [{ status: 'needs_check' }, { status: 'failed', last_error: 'stuck_processing_check_destination' }, { status: 'failed', last_error: 'fetch failed' }, { status: 'failed', last_error: 'Album copy count mismatch: source=3 destination=2' }]) {
     const tables = cloneTables();
     tables.tgcloner_clone_jobs.push({ id: 'old', source_id: SRC, destination_id: DST, mode: 'full_clone', status: 'failed', created_at: '2026-01-01T00:00:00Z' });
     tables.tgcloner_clone_job_items.push({ id: 'u', job_id: 'old', phase: 'copy', ...unclear });
@@ -178,9 +178,11 @@ test('resolve needs_check: "exists" records the mapping; "repost" needs the type
   global.fetch = db.fetch;
   const wrong = await call(handler, { body: { job_id: JOB, action: 'resolve', item_id: ITEM, resolution: 'exists', link: 'https://t.me/c/1111/5' } });
   assert.equal(wrong.body.error, 'resolve_link_not_in_destination');
-  const ok = await call(handler, { body: { job_id: JOB, action: 'resolve', item_id: ITEM, resolution: 'exists', link: 'https://t.me/c/4492904064/193' } });
+  const single = await call(handler, { body: { job_id: JOB, action: 'resolve', item_id: ITEM, resolution: 'exists', link: 'https://t.me/c/4492904064/193' } });
+  assert.equal(single.body.error, 'resolve_album_needs_each_link', 'an album needs one link per post (no guessing)');
+  const ok = await call(handler, { body: { job_id: JOB, action: 'resolve', item_id: ITEM, resolution: 'exists', links: ['https://t.me/c/4492904064/193', 'https://t.me/c/4492904064/194'] } });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.deepEqual(ok.body.destination_message_ids, [193, 194], 'album posts are consecutive');
+  assert.deepEqual(ok.body.destination_message_ids, [193, 194]);
   assert.deepEqual(db.tables.tgcloner_message_mappings.map((m) => m.destination_message_id), [193, 194]);
   assert.equal(db.tables.tgcloner_clone_job_items[0].status, 'done');
 
@@ -247,4 +249,23 @@ test('destination by link: invite links refused, unseen channel names the bot, r
   assert.deepEqual(ok.body.missing, []);
   assert.equal(db.tables.tgcloner_destinations[0].active, true, 're-registering never switches live mirror off');
   assert.equal(db.tables.tgcloner_destinations[0].source_id, SRC);
+});
+
+test('a known Telegram refusal from older code does not block; links that prefix each other and enclosing entities stay correct', async (t) => {
+  withSupabaseEnv(t);
+  const { default: handler } = await import('../server/admin/clone.js');
+  const tables = cloneTables();
+  tables.tgcloner_clone_jobs.push({ id: 'old', source_id: SRC, destination_id: DST, mode: 'full_clone', status: 'failed', created_at: '2026-01-01T00:00:00Z' });
+  tables.tgcloner_clone_job_items.push({ id: 'k', job_id: 'old', phase: 'copy', status: 'failed', error_code: null, last_error: 'Bad Request: message to copy not found' });
+  global.fetch = fakeDb(tables).fetch;
+  assert.equal((await call(handler, { body: { source_id: SRC, destination_id: DST } })).status, 200);
+
+  const source = { private_link_id: '39' };
+  const destination = { chat_id: '-1007' };
+  const text = 'A https://t.me/c/39/55 B https://t.me/c/39/5 C';
+  const bold = { type: 'bold', offset: 0, length: text.length };
+  const r = rewriteTextAndEntities(text, [bold], { source, destination, mappings: new Map([[55, 1055]]), defer: new Set([5]) });
+  assert.equal(r.text, `A https://t.me/c/7/1055 B ${DEFERRED_LINK_TEXT} C`);
+  assert.equal(r.entities[0].length, r.text.length, 'an entity around the links stretches with them');
+  assert.deepEqual(r.deferred, [5]);
 });
