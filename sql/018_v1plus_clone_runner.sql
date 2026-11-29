@@ -133,6 +133,8 @@ create unique index if not exists tgcloner_destination_indexes_one_posting_idx
 create unique index if not exists tgcloner_destination_indexes_one_current_idx
   on public.tgcloner_destination_indexes(destination_id) where status = 'current';
 alter table public.tgcloner_destination_indexes enable row level security;
+-- Server-only (service_role), like the 010 tables: no grant for the API roles even with RLS on.
+revoke all on table public.tgcloner_destination_indexes from public, anon, authenticated;
 
 -- 5. Runner functions.
 create or replace function public.tgcloner_runner_has_work()
