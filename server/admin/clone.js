@@ -3,6 +3,7 @@ import { json, method, readJson } from '../../lib/http.js';
 import { count, insert, patch, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
+import { sourceIndexTargets } from '../../lib/clone-index-engine.js';
 import { appendRewriteIds, isLegacyUnclear, planAppend, selectRange, sourceIndexCandidates, toUnits } from '../../lib/clone-plan.js';
 
 // Owner decision D7: a clone posts at most 50 messages unless the admin confirms a larger count, never more than 500.
@@ -139,7 +140,8 @@ export default async function handler(req, res) {
     const [held] = await select(TABLES.messageMappings, `select=id&destination_id=eq.${destinationId}&source_id=eq.${sourceId}&source_message_id=eq.${sourceIndexId}&status=eq.copied&limit=1`);
     if (held) return json(res, 409, { ok: false, error: 'source_index_already_copied' });
   }
-  const exclude = new Set(sourceIndexId ? [sourceIndexId] : []);
+  // Every source appendix confirmed for this destination (earlier jobs too) stays uncopied for good.
+  const exclude = new Set([...(await sourceIndexTargets(destination.id)).ids, ...(sourceIndexId ? [sourceIndexId] : [])]);
 
   let units;
   let rewriteIds;

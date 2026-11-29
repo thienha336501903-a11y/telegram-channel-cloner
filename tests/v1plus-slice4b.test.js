@@ -140,10 +140,43 @@ test('cycle: the link to the source appendix is held back, then points at part 1
   assert.equal(row.status, 'current');
   const main = row.part_message_ids[0];
   assert.match(sends.at(-1).text, /10 bài đăng · 10 mục/, 'the source appendix itself is no entry');
-  const mapping = db.tables.tgcloner_message_mappings.find((m) => m.source_message_id === 9);
-  assert.equal(mapping.destination_message_id, main, 'source appendix -> part 1');
+  assert.equal(db.tables.tgcloner_message_mappings.some((m) => m.source_message_id === 9), false,
+    'no mapping for the source appendix: nothing may treat part 1 as a copied post');
   assert.equal(rewrites.length, 2, 'post 2 is edited again after the appendix');
   assert.equal(rewrites[1].status, 'done');
   const last = edits.filter((e) => e.text === 'Xem mục lục').at(-1);
   assert.equal(last.entities.find((e) => e.type === 'text_link')?.url, `https://t.me/c/2222/${main}`);
+
+  // A rewrite of the source appendix itself (live mirror edit, older code) never edits part 1.
+  const editsBefore = edits.length;
+  db.tables.tgcloner_clone_job_items.push({ id: 'r9', job_id: jobId, phase: 'rewrite', status: 'queued', source_message_id: 9, source_message_ids: [9], created_at: '2030-01-01T00:00:00Z' });
+  await runTick({ jobId });
+  const r9 = db.tables.tgcloner_clone_job_items.find((i) => i.id === 'r9');
+  assert.equal(r9.status, 'skipped');
+  assert.equal(r9.error_code, 'source_index_not_copied');
+  assert.equal(edits.slice(editsBefore).some((e) => e.message_id === main), false);
+
+  // Cycle 2 (Clone bổ sung): a new lesson and a second source appendix. Neither appendix is copied, no
+  // mapping conflict, the new appendix becomes part 1 and the old one a pointer.
+  db.tables.tgcloner_source_messages.push(
+    { id: 'm12', source_id: SRC, source_message_id: 12, message_type: 'text', text: 'Bài 12', has_internal_links: false, is_pinned: false, media_group_id: null },
+    { id: 'm13', source_id: SRC, source_message_id: 13, message_type: 'text', text: 'MỤC LỤC mới', has_internal_links: false, is_pinned: false, media_group_id: null }
+  );
+  db.tables.tgcloner_internal_links.push(...[1, 2, 3, 4, 12].map((t, i) => ({ id: 100 + i, source_id: SRC, source_message_db_id: 'm13', source_message_id: t })), { id: 200, source_id: SRC, source_message_db_id: 'm9', source_message_id: 12 });
+  const r2 = await call(handler, { source_id: SRC, destination_id: DST, max_messages: 20, index: true, scope: 'missing', source_index_message_id: 13 });
+  assert.equal(r2.status, 200, JSON.stringify(r2.body));
+  const job2 = r2.body.job_id;
+  const items2 = db.tables.tgcloner_clone_job_items.filter((i) => i.job_id === job2);
+  assert.deepEqual(items2.filter((i) => i.phase === 'copy').map((i) => i.source_message_ids), [[12]], 'only the new lesson: 9 and 13 stay uncopied');
+  assert.equal(items2.some((i) => i.source_message_ids.includes(9) || i.source_message_ids.includes(13)), false);
+  for (let i = 0; i < 8; i++) {
+    for (const item of db.tables.tgcloner_clone_job_items) if (item.status === 'queued') item.retry_after = null;
+    await runTick({ jobId: job2 });
+    if (!db.tables.tgcloner_clone_job_items.some((x) => x.job_id === job2 && x.phase.startsWith('index_'))) await maybeStartIndex({ id: job2 });
+  }
+  const rows = db.tables.tgcloner_destination_indexes;
+  assert.deepEqual(rows.map((x) => x.status), ['superseded', 'current']);
+  assert.equal(db.tables.tgcloner_clone_job_items.filter((i) => i.job_id === job2).every((i) => ['done', 'skipped'].includes(i.status)), true);
+  assert.ok(edits.some((e) => e.message_id === main && /Mục lục đã cập nhật/.test(e.text)), 'old part 1 points to the new one');
+  assert.equal(db.tables.tgcloner_message_mappings.some((m) => [9, 13].includes(m.source_message_id)), false);
 });

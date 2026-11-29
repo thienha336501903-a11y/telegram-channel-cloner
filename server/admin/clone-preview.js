@@ -5,6 +5,7 @@ import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
 import { appendRewriteIds, countUnits, linksLeavingRange, planAppend, selectRange, sourceIndexCandidates } from '../../lib/clone-plan.js';
 import { loadAppendContext } from './clone.js';
+import { sourceIndexTargets } from '../../lib/clone-index-engine.js';
 
 // Read-only wizard preview: what a clone of this source (and range) into this destination would do.
 export default async function handler(req, res) {
@@ -70,7 +71,9 @@ export default async function handler(req, res) {
   let leavingLinks = links || [];
   if (append) {
     const ctx = await loadAppendContext(sourceId, encodeURIComponent(body.destination_id));
-    const set = planAppend(plan.selected, ctx.mapped, { copyPartialAlbums: body.copy_partial_albums === true });
+    // A source appendix confirmed earlier for this destination is never "missing" (it is never copied).
+    const exclude = (await sourceIndexTargets(String(body.destination_id))).ids;
+    const set = planAppend(plan.selected, ctx.mapped, { copyPartialAlbums: body.copy_partial_albums === true, exclude });
     const copyIds = new Set(set.copy.flat());
     selected = plan.selected.filter((m) => copyIds.has(Number(m.source_message_id)));
     const rewrites = appendRewriteIds({ copyIds, messages, links: links || [], mapped: ctx.mapped, earlier: ctx.earlier });
