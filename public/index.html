@@ -447,7 +447,7 @@ async function refreshJob(){
   }catch(e){if(jobView.id===id)$('#jobView').innerHTML=`<div class="empty">Không tải được bản Clone: ${esc(errText(e))}</div>`}
   finally{jobView.loading=false}
 }
-const needsCheck=a=>a.status==='needs_check'||(a.status==='failed'&&/^(stuck_processing_check_destination|Album copy count mismatch)/.test(String(a.last_error||'')));
+const needsCheck=a=>(a.phase==='copy'||a.phase==='index_post')&&a.status==='needs_check'||a.phase==='copy'&&(a.status==='failed'&&/^(stuck_processing_check_destination|Album copy count mismatch)/.test(String(a.last_error||'')));
 function destUrl(d){
   if(!d)return '';
   if(d.username)return 'https://t.me/'+encodeURIComponent(d.username);
@@ -471,7 +471,7 @@ function renderJob(d){
     p.index?.state==='not_started'&&!Number(c.open)?'<button class="primary" data-jobact="index_start">Tạo phụ lục</button>':'',
     p.index?.state==='posting'&&st==='paused'?'<button class="danger" data-jobact="index_abandon">Bỏ bản phụ lục dở</button>':''
   ].join('');
-  const cards=checks.map(a=>`<div class="progress-row"><div>Không chắc bài ${esc(idsText(a.source_message_ids))} đã được đăng chưa. Mở kênh đích kiểm tra.</div><div class="actions" style="margin-top:8px"><button class="primary" data-resolve="exists" data-item="${esc(a.id)}">Đã có — dán link bài</button><button class="danger" data-resolve="repost" data-item="${esc(a.id)}">Chưa có — đăng lại</button></div></div>`).join('');
+  const cards=checks.map(a=>`<div class="progress-row"><div>Không chắc ${a.phase==='index_post'?`phần ${esc(a.result?.part)} của phụ lục`:`bài ${esc(idsText(a.source_message_ids))}`} đã được đăng chưa. Mở kênh đích kiểm tra.</div><div class="actions" style="margin-top:8px"><button class="primary" data-resolve="exists" data-item="${esc(a.id)}">Đã có — dán link bài</button><button class="danger" data-resolve="repost" data-item="${esc(a.id)}">Chưa có — đăng lại</button></div></div>`).join('');
   const logRows=[...others.map(a=>`${PHASE_LABEL[a.phase]||''} ${idsText(a.source_message_ids)}: ${friendly(a.error_code,a.last_error)}`),...(p.waiting||[]).map(w=>`${PHASE_LABEL[w.phase]||''}: ${friendly(w.error_code)}`)].slice(0,50);
   const dest=state?.destinations?.find(x=>x.id===j.destination_id),url=destUrl(dest);
   const report=finished?`<div class="progress-row" style="margin-top:12px"><strong>Báo cáo cuối: ${esc(STATE_LABEL[st])}</strong><div class="progress-meta"><span>Xác nhận đăng 1 lần: ${amount(p.confirmed_once)}</span><span>Từng chưa rõ kết quả: ${amount(p.previously_unclear)}</span><span>Link chờ bổ sung (ngoài phạm vi): ${amount(c.deferred_links_by_range)}</span></div>${att.length?`<div class="sub" style="margin-top:6px">Ngoại lệ:</div><ul>${att.slice(0,50).map(a=>`<li>${esc(PHASE_LABEL[a.phase]||'')} ${esc(idsText(a.source_message_ids))}: ${esc(friendly(a.error_code,a.last_error))}</li>`).join('')}</ul>`:''}${url?`<a class="secondary" style="display:inline-block;padding:9px 12px;border-radius:9px;text-decoration:none;font-weight:600" href="${esc(url)}" target="_blank" rel="noopener">Mở kênh đích</a>`:''}</div>`:'';
@@ -497,7 +497,7 @@ async function startIndex(){
   await refreshJob();loadCloneJobs();
 }
 async function resolveItem(item,resolution){
-  if(resolution==='exists'){const raw=(window.prompt('Dán link bài đã có trong kênh đích (ví dụ https://t.me/c/123456/45). Album: dán link từng bài, cách nhau dấu phẩy.')||'').trim();if(!raw)return;const links=raw.split(/[s,]+/).filter(Boolean);return jobAction({action:'resolve',item_id:item,resolution:'exists',links})}
+  if(resolution==='exists'){const raw=(window.prompt('Dán link bài đã có trong kênh đích (ví dụ https://t.me/c/123456/45). Album: dán link từng bài, cách nhau dấu phẩy.')||'').trim();if(!raw)return;const links=raw.split(/[\s,]+/).filter(Boolean);return jobAction({action:'resolve',item_id:item,resolution:'exists',links})}
   if(window.prompt('Bài sẽ được đăng lại thật vào kênh đích. Gõ DANG LAI để xác nhận:')!=='DANG LAI')return;
   return jobAction({action:'resolve',item_id:item,resolution:'repost',confirm:'DANG LAI'});
 }

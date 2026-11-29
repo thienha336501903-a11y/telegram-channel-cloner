@@ -48,7 +48,8 @@ export function summarize(job, items) {
   if (job.status === 'paused' && !permissionLost) state = 'paused';
   // The appendix finalize step only waits for its parts: it does not make an unclear job "running".
   else if (needsCheck > 0 || permissionLost) {
-    const working = items.filter((i) => (i.status === 'queued' || i.status === 'processing') && i.phase !== 'index_finalize').length;
+    const working = items.filter((i) => (i.status === 'queued' || i.status === 'processing') && i.phase !== 'index_finalize'
+      && !(i.phase === 'index_post' && i.status === 'queued' && i.error_code === 'index_part_order')).length;
     state = working > 0 && !permissionLost ? 'running' : 'needs_check';
   }
   else if (open > 0) state = 'running';
@@ -95,16 +96,31 @@ async function resolveIndexPart(res, job, item, body, now) {
     const [destination] = await select(TABLES.destinations, `select=id,chat_id,username&id=eq.${encodeURIComponent(job.destination_id)}&limit=1`);
     let messageId;
     try {
-      messageId = destinationPostId(String((Array.isArray(body.links) ? body.links[0] : body.link) || ''), destination);
+      messageId = Number(destinationPostId(String((Array.isArray(body.links) ? body.links[0] : body.link) || ''), destination));
     } catch {
       return json(res, 400, { ok: false, error: 'resolve_link_not_in_destination' });
     }
+    // I6 edits every part's text: a link to a copied post or another appendix part would overwrite that post.
+    const k = Number(item.result.part);
     const ids = (row.part_message_ids || []).map(Number);
-    ids[Number(item.result.part) - 1] = messageId;
+    const [copied, newestCopy, otherIndexes] = await Promise.all([
+      select(TABLES.messageMappings, `select=id&destination_id=eq.${encodeURIComponent(job.destination_id)}&destination_message_id=eq.${messageId}&limit=1`),
+      select(TABLES.messageMappings, `select=destination_message_id&destination_id=eq.${encodeURIComponent(job.destination_id)}&status=eq.copied&order=destination_message_id.desc&limit=1`),
+      select(TABLES.destinationIndexes, `select=part_message_ids&destination_id=eq.${encodeURIComponent(job.destination_id)}&id=neq.${encodeURIComponent(row.id)}&limit=200`)
+    ]);
+    const otherParts = (otherIndexes || []).flatMap((r) => (r.part_message_ids || []).map(Number));
+    if (copied?.length || otherParts.includes(messageId) || ids.some((id, i) => i !== k - 1 && id === messageId)) {
+      return json(res, 409, { ok: false, error: 'resolve_link_is_other_post' });
+    }
+    // Parts are posted after every copy; part 1 after every other part.
+    const newest = Math.max(0, Number(newestCopy?.[0]?.destination_message_id || 0), ...(k === 1 ? [...otherParts, ...ids.slice(1)] : []));
+    if (!(messageId > newest)) return json(res, 409, { ok: false, error: 'resolve_link_too_old', newest });
+    ids[k - 1] = messageId;
     const updated = await patch(TABLES.destinationIndexes, `id=eq.${encodeURIComponent(row.id)}&status=eq.posting`, { part_message_ids: ids, updated_at: now });
     if (!updated?.length) return json(res, 409, { ok: false, error: 'item_not_resolvable' });
     // The part's text is not known from Telegram: the back link (I6) and pin check use the planned text.
     await patch(TABLES.cloneJobItems, sameStatus, { status: 'done', result: { ...item.result, message_id: messageId, resolution: 'exists' }, finished_at: now }, { returning: false });
+    await wakeIndexWaiters(job);
     await updateJobStatus(job.id);
     return json(res, 200, { ok: true, message_id: messageId });
   }
@@ -114,11 +130,17 @@ async function resolveIndexPart(res, job, item, body, now) {
       status: 'queued', attempts: 0, retry_after: null, claim_token: null, send_started_at: null, error_code: 'manual_repost', finished_at: null,
       result: { ...item.result, resolution: 'repost', resolved_at: now }
     }, { returning: false });
+    await wakeIndexWaiters(job);
     await updateJobStatus(job.id);
-    if (job.auto_run) await ensureRunnerScheduled().catch(() => {});
     return json(res, 200, { ok: true });
   }
   return json(res, 400, { ok: false, error: 'resolution_invalid' });
+}
+
+// Parts and the finalize step poll rarely while a part waits for a person: run them again now.
+async function wakeIndexWaiters(job) {
+  await patch(TABLES.cloneJobItems, `job_id=eq.${encodeURIComponent(job.id)}&phase=in.(index_post,index_finalize)&status=eq.queued&error_code=in.(index_part_order,index_waiting_parts)`, { retry_after: null }, { returning: false });
+  if (job.auto_run) await ensureRunnerScheduled().catch(() => {});
 }
 
 export default async function handler(req, res) {
@@ -166,7 +188,12 @@ export default async function handler(req, res) {
     if (body.allow_missing === true && !job.options.index_allow_missing) {
       await patch(TABLES.cloneJobs, `id=eq.${encodeURIComponent(jobId)}`, { options: { ...job.options, index_allow_missing: true }, updated_at: now }, { returning: false });
     }
-    const started = await maybeStartIndex(job, { allowMissing: body.allow_missing === true });
+    let started;
+    try {
+      started = await maybeStartIndex(job, { allowMissing: body.allow_missing === true });
+    } catch (error) {
+      return json(res, 409, { ok: false, error: String(error?.message || 'index_start_failed').slice(0, 80) });
+    }
     if (started.started) {
       await updateJobStatus(jobId);
       if (job.auto_run) await ensureRunnerScheduled().catch(() => {});

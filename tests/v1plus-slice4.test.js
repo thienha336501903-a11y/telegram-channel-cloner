@@ -203,11 +203,39 @@ test('an unclear appendix send becomes needs_check and is never re-posted; "exis
   assert.equal(db.tables.tgcloner_destination_indexes[0].status, 'posting', 'finalize waits');
   const { default: handler, summarize } = await import('../server/admin/clone-job.js');
   assert.equal(summarize(db.tables.tgcloner_clone_jobs[0], db.tables.tgcloner_clone_job_items).state, 'needs_check');
+  // A copied course post (101..103) or an old post would get its text replaced by the appendix (I6): refused.
+  for (const [id, error] of [[102, 'resolve_link_is_other_post'], [50, 'resolve_link_too_old']]) {
+    const bad = await call(handler, { job_id: JOB, action: 'resolve', item_id: post.id, resolution: 'exists', links: [`https://t.me/c/4492904064/${id}`] });
+    assert.equal(bad.status, 409, JSON.stringify(bad.body));
+    assert.equal(bad.body.error, error);
+    assert.equal(post.status, 'needs_check');
+  }
   const r = await call(handler, { job_id: JOB, action: 'resolve', item_id: post.id, resolution: 'exists', links: ['https://t.me/c/4492904064/777'] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(db.tables.tgcloner_destination_indexes[0].part_message_ids, [777]);
   assert.equal(post.status, 'done');
   assert.equal(tg.log.sends.length, 1, 'resolving never sends');
+});
+
+test('wizard: pasted links are split on spaces and commas only (not on the letter s)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const source = html.match(/raw\.split\((\/[^/]+\/)\)/)?.[1];
+  assert.ok(source, 'split regex found');
+  const re = new RegExp(source.slice(1, -1)); // the literal from the page
+  assert.deepEqual('https://t.me/c/1/45, https://t.me/c/1/46 https://t.me/c/1/47'.split(re).filter(Boolean),
+    ['https://t.me/c/1/45', 'https://t.me/c/1/46', 'https://t.me/c/1/47']);
+});
+
+test('report: an appendix part waiting on its fence does not hide a needs_check part', async () => {
+  const { summarize } = await import('../server/admin/clone-job.js');
+  const items = [
+    { phase: 'copy', status: 'done', source_message_ids: [1] },
+    { phase: 'index_post', status: 'needs_check', source_message_ids: [], result: { part: 3 } },
+    { phase: 'index_post', status: 'queued', error_code: 'index_part_order', source_message_ids: [], result: { part: 1 } },
+    { phase: 'index_finalize', status: 'queued', source_message_ids: [] }
+  ];
+  assert.equal(summarize({ status: 'running', options: { index: true } }, items).state, 'needs_check');
 });
 
 test('report: an appendix that was asked for but not created is not "complete"', async () => {
