@@ -12,7 +12,49 @@
 begin;
 set local lock_timeout = '5s';
 
--- 1-2. Widen the two item CHECK constraints after verifying their exact current definition.
+-- 0. Scope guard (supplements the code review, does not replace it): fingerprint every public object
+-- that is not Cloner, plus cron.job, before any change; step 9 recomputes it and aborts on any drift.
+-- Same query as handoff docs/cloner/R0_PRODUCTION_READONLY_20261129.sql R0-3 (+ cron).
+create or replace temporary view v1plus_m1_foreign_fp as
+with ext as (select objid from pg_depend where deptype = 'e'),
+rel as (
+  select c.oid from pg_class c
+  where c.relnamespace = 'public'::regnamespace and c.relname not like 'tgcloner\_%' and c.oid not in (select objid from ext)
+),
+items as (
+  select 'col' as kind, format('%s|%s|%s|%s|%s', table_name, column_name, data_type, is_nullable, coalesce(column_default,'')) as line
+  from information_schema.columns where table_schema = 'public' and table_name not like 'tgcloner\_%'
+  union all
+  select 'rel', c.relname || '|' || c.relkind::text from pg_class c where c.oid in (select oid from rel)
+  union all
+  select 'idx', indexname || '|' || indexdef from pg_indexes where schemaname = 'public' and tablename not like 'tgcloner\_%'
+  union all
+  select 'con', r.relname || '|' || x.conname || '|' || pg_get_constraintdef(x.oid)
+  from pg_constraint x join pg_class r on r.oid = x.conrelid where r.oid in (select oid from rel)
+  union all
+  select 'trg', r.relname || '|' || pg_get_triggerdef(g.oid)
+  from pg_trigger g join pg_class r on r.oid = g.tgrelid where r.oid in (select oid from rel) and not g.tgisinternal
+  union all
+  select 'fn', p.oid::regprocedure::text || '|' || md5(pg_get_functiondef(p.oid))
+  from pg_proc p
+  where p.pronamespace = 'public'::regnamespace and p.prokind in ('f','p')
+    and p.proname not like 'tgcloner\_%' and p.oid not in (select objid from ext)
+  union all
+  select 'pol', tablename || '|' || policyname || '|' || cmd || '|' || coalesce(qual,'') || '|' || coalesce(with_check,'')
+  from pg_policies where schemaname = 'public' and tablename not like 'tgcloner\_%'
+  union all
+  select 'view', c.relname || '|' || md5(pg_get_viewdef(c.oid)) from pg_class c where c.oid in (select oid from rel) and c.relkind in ('v','m')
+  union all
+  select 'rls', c.relname || '|' || c.relrowsecurity::text from pg_class c where c.oid in (select oid from rel) and c.relkind in ('r','p')
+  union all
+  select 'cron', jobname || '|' || schedule || '|' || active || '|' || md5(command) from cron.job
+)
+select kind, count(*) as n, md5(string_agg(line, E'\n' order by line)) as fp from items group by kind;
+create temporary table v1plus_m1_fp_before on commit drop as select * from v1plus_m1_foreign_fp;
+
+-- 1-2. Widen the two item CHECK constraints after verifying their exact current definition
+-- (Production verbatim confirmed by md5 in R0-1, 29/11/2026). The job status CHECK is not changed
+-- but must also match Production exactly.
 do $$
 declare
   v_status text;
@@ -32,6 +74,11 @@ begin
   end if;
   if v_phase is distinct from c_phase_old and v_phase is distinct from c_phase_new then
     raise exception 'v1plus_m1_unexpected_phase_check: %', coalesce(v_phase, '<missing>');
+  end if;
+  if (select string_agg(md5(pg_get_constraintdef(oid)), ',' order by conname) from pg_constraint
+      where conrelid = 'public.tgcloner_clone_jobs'::regclass and contype = 'c')
+     is distinct from '8af1df06992849f7a307b46125dd02e4' then
+    raise exception 'v1plus_m1_unexpected_job_status_check';
   end if;
 
   if v_status = c_status_old then
@@ -344,5 +391,21 @@ revoke all on function public.tgcloner_guard_destination_active() from public, a
 drop trigger if exists tgcloner_destinations_guard_active on public.tgcloner_destinations;
 create trigger tgcloner_destinations_guard_active before update on public.tgcloner_destinations
   for each row execute function public.tgcloner_guard_destination_active();
+
+-- 9. Scope guard: nothing outside Cloner (and no cron job) may have changed.
+do $$
+declare v_drift text;
+begin
+  select string_agg(kind, ',' order by kind) into v_drift from (
+    (select * from pg_temp.v1plus_m1_foreign_fp except select * from pg_temp.v1plus_m1_fp_before)
+    union
+    (select * from pg_temp.v1plus_m1_fp_before except select * from pg_temp.v1plus_m1_foreign_fp)
+  ) d;
+  if v_drift is not null then
+    raise exception 'v1plus_m1_touched_non_cloner_objects: %', v_drift;
+  end if;
+end
+$$;
+drop view pg_temp.v1plus_m1_foreign_fp;
 
 commit;

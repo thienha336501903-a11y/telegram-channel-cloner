@@ -177,4 +177,44 @@ begin
 end
 $$;
 
+-- M1 scope guard left nothing behind.
+select pg_temp.check(to_regclass('pg_temp.v1plus_m1_foreign_fp') is null and to_regclass('pg_temp.v1plus_m1_fp_before') is null, 'M1 scope guard objects dropped');
+
+-- 018_down: refuses while an appendix is posting (the file's transaction aborts and its commit rolls back).
+\set ON_ERROR_STOP off
+\ir ../sql/018_v1plus_clone_runner_down.sql
+\set ON_ERROR_STOP on
+select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is not null, 'refused down changed nothing');
+
+-- Operator abandons the appendix, a cron schedule exists; down then succeeds and keeps every row.
+update public.tgcloner_destination_indexes set status = 'abandoned' where status = 'posting';
+update public.tgcloner_settings set clone_auto_run_enabled = true, clone_index_enabled = true, scheduler_enabled = true;
+select cron.schedule('tgcloner-runner-watchdog', '*/15 * * * *', 'select public.tgcloner_runner_watchdog()');
+create temporary table v1plus_rows_before as
+  select (select count(*) from public.tgcloner_clone_job_items) as items,
+         (select count(*) from public.tgcloner_clone_jobs) as jobs,
+         (select count(*) from public.tgcloner_destination_indexes) as idx;
+\ir ../sql/018_v1plus_clone_runner_down.sql
+\ir ../sql/018_v1plus_clone_runner_down.sql
+select pg_temp.check((select items from v1plus_rows_before) = (select count(*) from public.tgcloner_clone_job_items), 'down keeps items');
+select pg_temp.check((select jobs from v1plus_rows_before) = (select count(*) from public.tgcloner_clone_jobs), 'down keeps jobs');
+select pg_temp.check((select idx from v1plus_rows_before) = (select count(*) from public.tgcloner_destination_indexes), 'down keeps appendix rows');
+select pg_temp.check((select count(*) from public.tgcloner_clone_job_items where status = 'needs_check') >= 1, 'down keeps needs_check rows (CHECK still wide)');
+select pg_temp.check((select count(*) from cron.job) = 0, 'down unschedules runner and watchdog');
+select pg_temp.check((select not (scheduler_enabled or clone_auto_run_enabled or clone_index_enabled) from public.tgcloner_settings), 'down switches off');
+select pg_temp.check((select status from public.tgcloner_clone_jobs where id = '00000000-0000-4000-8000-00000000b001') = 'paused', 'down pauses open auto_run job');
+select pg_temp.check((select status from public.tgcloner_clone_jobs where id = '00000000-0000-4000-8000-00000000a002') = 'queued', 'down leaves plain jobs alone');
+select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is null and to_regprocedure('public.tgcloner_runner_wake()') is null, 'down drops M1 functions');
+select pg_temp.check((select count(*) from pg_trigger where tgname like 'tgcloner\_%' and not tgisinternal) = 0, 'down drops M1 triggers');
+select pg_temp.check((select count(*) from information_schema.columns where table_schema = 'public'
+  and column_name in ('claim_token','send_started_at','error_code','auto_run','options','snapshot_high_watermark','runner_lease_until','clone_auto_run_enabled','clone_index_enabled')) = 9, 'down keeps columns');
+-- Old-code writes still work after down (no guard trigger; CHECK still accepts old values).
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000a002', 13, '[13]', 'copy', 'queued');
+
+-- Re-applying M1 after down works.
+\ir ../sql/018_v1plus_clone_runner.sql
+select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is not null, 're-apply restores functions');
+select pg_temp.check((select count(*) from pg_trigger where tgname like 'tgcloner\_%' and not tgisinternal) = 5, 're-apply restores triggers');
+
 select 'V1PLUS_RUNNER_INTEGRATION_PASS' as result;
