@@ -294,10 +294,9 @@ test('verify reads every message and mapping past the cap', async (t) => {
 
 test('dashboard clone button sends the count the admin confirmed', () => {
   const page = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  assert.match(page, /max_messages:Math\.min\(cloneCount,CLONE_MAX\)/);
-  assert.match(page, /if\(cloneCount>CLONE_MAX\)\{alert\(/, 'a channel over the cap is refused in the page before any request');
+  assert.match(page, /max_messages:p\.posts/, 'the wizard sends the previewed post count');
   assert.match(page, /CLONE_ERRORS\[e\.message\]/, 'server refusals are shown in Vietnamese');
-  const vm = page.match(/const CLONE_MAX=500;const CLONE_ERRORS=(\{[^;]*\});/);
+  const vm = page.match(/const CLONE_ERRORS=(\{[^;]*\});/);
   assert.ok(vm, 'CLONE_ERRORS present');
-  for (const code of ['clone_exceeds_hard_limit','clone_exceeds_confirmed_count','clone_source_changed','clone_job_already_active','destination_is_source','clone_items_insert_failed']) assert.ok(vm[1].includes(code + ':'), code);
+  for (const code of ['clone_exceeds_hard_limit','clone_exceeds_confirmed_count','clone_source_changed','clone_job_already_active','destination_is_source','clone_items_insert_failed','destination_has_unclear_posts','clone_range_empty']) assert.ok(vm[1].includes(code + ':'), code);
 });
