@@ -3,7 +3,7 @@ import { json, method, readJson } from '../../lib/http.js';
 import { count, insert, patch, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
-import { appendRewriteIds, isLegacyUnclear, planAppend, selectRange, toUnits } from '../../lib/clone-plan.js';
+import { appendRewriteIds, isLegacyUnclear, planAppend, selectRange, sourceIndexCandidates, toUnits } from '../../lib/clone-plan.js';
 
 // Owner decision D7: a clone posts at most 50 messages unless the admin confirms a larger count, never more than 500.
 export const CLONE_DEFAULT_MAX_MESSAGES = 50;
@@ -110,7 +110,7 @@ export default async function handler(req, res) {
 
   // Snapshot check: offset paging can repeat or skip a row if an Import adds or Reconcile removes messages
   // mid-read, so require unique rows equal to the count both before and after the read.
-  const messages = await selectAll(TABLES.sourceMessages, `select=id,source_message_id,media_group_id,has_internal_links,is_pinned&source_id=eq.${sourceId}&order=source_message_id.asc`);
+  const messages = await selectAll(TABLES.sourceMessages, `select=id,source_message_id,media_group_id,has_internal_links,is_pinned,message_type,text&source_id=eq.${sourceId}&order=source_message_id.asc`);
   const uniqueIds = new Set(messages.map((m) => Number(m.source_message_id))).size;
   const totalAfter = await count(TABLES.sourceMessages, `source_id=eq.${sourceId}`);
   if (messages.length !== total || uniqueIds !== total || totalAfter !== total) {
@@ -125,20 +125,38 @@ export default async function handler(req, res) {
   const selected = plan.selected;
   if (!selected.length) return json(res, 409, { ok: false, error: 'clone_range_empty' });
 
+  // A source appendix the admin confirmed (design §7): not copied in place; the new appendix replaces it and
+  // links to it are pointed at part 1 when the appendix is finalized.
+  let sourceIndexId = null;
+  if (body.source_index_message_id !== undefined && body.source_index_message_id !== null) {
+    sourceIndexId = Number(body.source_index_message_id);
+    if (body.index !== true) return json(res, 400, { ok: false, error: 'source_index_needs_index' });
+    const links = await selectAll(TABLES.internalLinks, `select=source_message_db_id,source_message_id&source_id=eq.${sourceId}&order=id.asc`);
+    if (!sourceIndexCandidates(messages, links, { limit: Infinity }).some((c) => c.source_message_id === sourceIndexId)) {
+      return json(res, 400, { ok: false, error: 'source_index_not_candidate' });
+    }
+    // Already copied as an ordinary post: its mapping stays as it is (never overwritten).
+    const [held] = await select(TABLES.messageMappings, `select=id&destination_id=eq.${destinationId}&source_id=eq.${sourceId}&source_message_id=eq.${sourceIndexId}&status=eq.copied&limit=1`);
+    if (held) return json(res, 409, { ok: false, error: 'source_index_already_copied' });
+  }
+  const exclude = new Set(sourceIndexId ? [sourceIndexId] : []);
+
   let units;
   let rewriteIds;
   let appendInfo = null;
   if (append) {
     const ctx = await loadAppendContext(sourceId, destinationId);
-    const set = planAppend(selected, ctx.mapped, { copyPartialAlbums: body.copy_partial_albums === true });
+    const set = planAppend(selected, ctx.mapped, { copyPartialAlbums: body.copy_partial_albums === true, exclude });
     const copyIds = new Set(set.copy.flat());
-    rewriteIds = appendRewriteIds({ copyIds, messages, links: ctx.links, mapped: ctx.mapped, earlier: ctx.earlier });
+    rewriteIds = appendRewriteIds({ copyIds, messages, links: ctx.links, mapped: ctx.mapped, earlier: ctx.earlier }).filter((id) => !exclude.has(id));
     if (!set.copy.length && !rewriteIds.length) return json(res, 409, { ok: false, error: 'clone_nothing_missing', already_units: set.already, partial_albums: set.partial.length });
     units = set.copy;
     appendInfo = { copy_ids: [...copyIds].sort((a, b) => a - b), already_units: set.already, partial_albums: set.partial, late_units: set.late, copy_partial_albums: body.copy_partial_albums === true };
   } else {
-    units = toUnits(selected);
-    rewriteIds = selected.filter((m) => m.has_internal_links).map((m) => Number(m.source_message_id));
+    const kept = selected.filter((m) => !exclude.has(Number(m.source_message_id)));
+    if (!kept.length) return json(res, 409, { ok: false, error: 'clone_range_empty' });
+    units = toUnits(kept);
+    rewriteIds = kept.filter((m) => m.has_internal_links).map((m) => Number(m.source_message_id));
   }
   const postCount = units.reduce((n, u) => n + u.length, 0);
   if (postCount > CLONE_HARD_MAX_MESSAGES) {
@@ -152,6 +170,10 @@ export default async function handler(req, res) {
   const autoRun = settings?.clone_auto_run_enabled === true;
   const options = { range: plan.range, range_expanded: plan.expanded, index: body.index === true && settings?.clone_index_enabled === true };
   if (appendInfo) Object.assign(options, { scope: 'missing', ...appendInfo });
+  if (sourceIndexId) {
+    if (!options.index) return json(res, 409, { ok: false, error: 'source_index_needs_index' });
+    options.source_index_message_id = sourceIndexId;
+  }
   const snapshotMax = Number(selected[selected.length - 1].source_message_id);
   const jobRow = { source_id: source.id, destination_id: destination.id, mode: append ? 'append' : 'full_clone', status: 'queued' };
   if (autoRun || plan.range || options.index || append) Object.assign(jobRow, { auto_run: autoRun, options, snapshot_high_watermark: snapshotMax });

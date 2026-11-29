@@ -3,7 +3,7 @@ import { json, method, readJson } from '../../lib/http.js';
 import { count, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
-import { appendRewriteIds, countUnits, linksLeavingRange, planAppend, selectRange } from '../../lib/clone-plan.js';
+import { appendRewriteIds, countUnits, linksLeavingRange, planAppend, selectRange, sourceIndexCandidates } from '../../lib/clone-plan.js';
 import { loadAppendContext } from './clone.js';
 
 // Read-only wizard preview: what a clone of this source (and range) into this destination would do.
@@ -17,7 +17,7 @@ export default async function handler(req, res) {
   if (!source) return json(res, 404, { ok: false, error: 'source_not_found' });
 
   const [messages, links, readerJobs, settingsRows] = await Promise.all([
-    selectAll(TABLES.sourceMessages, `select=id,source_message_id,media_group_id,has_internal_links,is_pinned&source_id=eq.${sourceId}&order=source_message_id.asc`),
+    selectAll(TABLES.sourceMessages, `select=id,source_message_id,media_group_id,has_internal_links,is_pinned,message_type,text&source_id=eq.${sourceId}&order=source_message_id.asc`),
     selectAll(TABLES.internalLinks, `select=source_message_db_id,source_message_id&source_id=eq.${sourceId}&order=id.asc`).catch(() => []),
     select(TABLES.readerJobs, `select=status,completed_at,message_count,created_at&source_id=eq.${sourceId}&order=created_at.desc&limit=1`).catch(() => []),
     select(TABLES.settings, 'select=clone_index_enabled&singleton=eq.true&limit=1').catch(() => [])
@@ -90,6 +90,7 @@ export default async function handler(req, res) {
     reader,
     scope: append ? 'missing' : null,
     index_available: settingsRows?.[0]?.clone_index_enabled === true,
+    source_index_candidates: settingsRows?.[0]?.clone_index_enabled === true ? sourceIndexCandidates(messages, links || []) : [],
     range: plan.range,
     range_expanded: plan.expanded,
     ...countUnits(selected),

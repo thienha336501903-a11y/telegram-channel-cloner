@@ -235,7 +235,7 @@ async function loadCloneJobs(){
 // Wizard
 const W={};
 function openWizard(destId=''){
-  Object.assign(W,{step:1,sourceId:'',src:null,destId,dest:null,destCheck:null,mode:'all',partial:false,index:false,from:'',to:'',prev:null,rangeErr:'',rangeBusy:false,msg:'',busy:false,seq:0,ref:''});
+  Object.assign(W,{step:1,sourceId:'',src:null,destId,dest:null,destCheck:null,mode:'all',partial:false,index:false,srcIdx:'',from:'',to:'',prev:null,rangeErr:'',rangeBusy:false,msg:'',busy:false,seq:0,ref:''});
   $('#wizard').hidden=false;renderWizard();
 }
 function closeWizard(){$('#wizard').hidden=true;load()}
@@ -345,7 +345,15 @@ function wz3(){
 ${held>0?`<label class="pick"><input type="radio" name="wzmode" value="missing" ${W.mode==='missing'?'checked':''}><span>Chỉ bài còn thiếu (kênh đích đã có ${esc(amount(held))} bài từ nguồn này)</span></label>`:''}
 <label class="pick"><input type="radio" name="wzmode" value="range" ${W.mode==='range'?'checked':''}><span>Từ bài <input id="wzFrom" class="num" type="number" min="1" value="${esc(W.from)}"> đến bài <input id="wzTo" class="num" type="number" min="1" value="${esc(W.to)}"></span></label>
 <div id="wzRange" style="margin:10px 0"></div>
-${indexOk?`<label class="pick"><input type="checkbox" id="wzIndex" ${W.index?'checked':''}><span>Tạo phụ lục cuối kênh (mục lục có link tới từng bài, ghim lên đầu)</span></label>`:`<label class="pick muted"><input type="checkbox" disabled><span>Tạo phụ lục cuối kênh (${W.dest?.p?.destination?.live_mirror_on?'kênh đang bật đồng bộ trực tiếp':'chưa bật'})</span></label>`}`;
+${indexOk?`<label class="pick"><input type="checkbox" id="wzIndex" ${W.index?'checked':''}><span>Tạo phụ lục cuối kênh (mục lục có link tới từng bài, ghim lên đầu)</span></label>${srcIdxHtml()}`:`<label class="pick muted"><input type="checkbox" disabled><span>Tạo phụ lục cuối kênh (${W.dest?.p?.destination?.live_mirror_on?'kênh đang bật đồng bộ trực tiếp':'chưa bật'})</span></label>`}`;
+}
+// Phụ lục nguồn (design §7): only a suggestion, the admin picks one or "create new".
+function srcIdxHtml(){
+  const c=W.dest?.p?.source_index_candidates||[];if(!c.length){W.srcIdx='';return ''}
+  if(!c.some(x=>String(x.source_message_id)===W.srcIdx))W.srcIdx='';
+  return `<div id="wzSrcIdxBox" style="margin:4px 0 10px 26px" ${W.index?'':'hidden'}><div class="sub">Nguồn có bài giống mục lục. Chọn một bài để thay bằng phụ lục mới (bài đó không được chép; link trỏ tới nó sẽ trỏ tới phụ lục mới):</div>
+<label class="pick"><input type="radio" name="wzsrcidx" value="" ${W.srcIdx===''?'checked':''}><span>Tự tạo mới (chép mọi bài như bình thường)</span></label>
+${c.map(x=>`<label class="pick"><input type="radio" name="wzsrcidx" value="${esc(x.source_message_id)}" ${W.srcIdx===String(x.source_message_id)?'checked':''}><span>Bài #${esc(x.source_message_id)} · ${esc(amount(x.links))} link${x.pinned?' · đang ghim':''}<br><span class="sub">${esc(x.preview)}</span></span></label>`).join('')}</div>`;
 }
 function rangeHtml(){
   if(W.rangeBusy)return '<div class="sub">Đang tính…</div>';
@@ -393,12 +401,12 @@ function widenRange(){
 // Bước 4
 function wz4(){
   const p=W.prev,d=W.dest?.p?.destination;
-  return `<div><b>${esc(srcTitle(W.sourceId))}</b> → <b>${esc(d?.title||dstTitle(W.destId))}</b></div><div style="margin:6px 0">${esc(amount(p.posts))} bài (${esc(amount(p.units))} lượt đăng)${p.scope==='missing'?' · chỉ bài còn thiếu':p.range?` · bài ${esc(p.range.from)}–${esc(p.range.to)}`:' · toàn bộ'}${W.index?' · tạo phụ lục cuối kênh':''}</div><div class="warn-text"><b>Bài sẽ được ĐĂNG THẬT vào kênh đích. Kênh nguồn không bị thay đổi.</b></div>`;
+  return `<div><b>${esc(srcTitle(W.sourceId))}</b> → <b>${esc(d?.title||dstTitle(W.destId))}</b></div><div style="margin:6px 0">${esc(amount(p.posts))} bài (${esc(amount(p.units))} lượt đăng)${p.scope==='missing'?' · chỉ bài còn thiếu':p.range?` · bài ${esc(p.range.from)}–${esc(p.range.to)}`:' · toàn bộ'}${W.index?` · tạo phụ lục cuối kênh${W.srcIdx?` (thay bài mục lục nguồn #${esc(W.srcIdx)}, bài đó không được chép)`:''}`:''}</div><div class="warn-text"><b>Bài sẽ được ĐĂNG THẬT vào kênh đích. Kênh nguồn không bị thay đổi.</b></div>`;
 }
 async function startClone(){
   const p=W.prev;if(W.busy||!p)return;W.busy=true;W.msg='';updateNav();
   try{
-    const r=await postApi('/api/admin/clone',{source_id:W.sourceId,destination_id:W.destId,max_messages:Math.max(1,p.posts),index:W.index===true,...(p.scope==='missing'?{scope:'missing',copy_partial_albums:W.partial}:p.range?{range:{from:p.range.from,to:p.range.to}}:{})});
+    const r=await postApi('/api/admin/clone',{source_id:W.sourceId,destination_id:W.destId,max_messages:Math.max(1,p.posts),index:W.index===true,...(W.index&&W.srcIdx?{source_index_message_id:Number(W.srcIdx)}:{}),...(p.scope==='missing'?{scope:'missing',copy_partial_albums:W.partial}:p.range?{range:{from:p.range.from,to:p.range.to}}:{})});
     W.busy=false;$('#wizard').hidden=true;await Promise.all([load(),loadCloneJobs()]);openJob(r.job_id);return;
   }catch(e){
     W.msg=`<div class="warn-text">${esc(errText(e))}${e.data?.job_id?` <button type="button" class="link-btn" data-openjob="${esc(e.data.job_id)}">Xem bản Clone đó</button>`:''}</div>`;
@@ -417,7 +425,8 @@ $('#wizard').addEventListener('change',e=>{
   else if(t.id==='wzDestSel'){W.destCheck=null;W.destId=t.value;W.dest=null;if(t.value)loadDestPreview();else{W.seq++;paintDest()}}
   else if(t.name==='wzmode'){W.mode=t.value;loadRange()}
   else if(t.id==='wzPartial'){W.partial=t.checked;loadRange()}
-  else if(t.id==='wzIndex'){W.index=t.checked}
+  else if(t.id==='wzIndex'){W.index=t.checked;const b=$('#wzSrcIdxBox');if(b)b.hidden=!t.checked}
+  else if(t.name==='wzsrcidx'){W.srcIdx=t.value}
 });
 $('#wizard').addEventListener('input',e=>{if(e.target.id==='wzFrom'||e.target.id==='wzTo')rangeInput()});
 $('#wizard').addEventListener('click',e=>{
