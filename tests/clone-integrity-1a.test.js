@@ -78,11 +78,20 @@ test('updateJobStatus sees items past the cap: failed or queued item at position
   items[1200].status = 'failed';
   await updateJobStatus('J');
   assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'failed');
-  for (const open of ['processing', 'skipped']) {
-    items[1200].status = open;
-    await updateJobStatus('J');
-    assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'running', `an item ${open} keeps the job running`);
-  }
+  items[1200].status = 'processing';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'running', 'an item processing keeps the job running');
+  items[1200].status = 'skipped';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'done', 'V1+: done + skipped = total is finished');
+  items[1200].status = 'needs_check';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'failed', 'needs_check with no open item ends the job as failed');
+  db.tables.tgcloner_clone_jobs[0].status = 'paused';
+  items[1200].status = 'queued';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'paused', 'V1+: a pause is never overwritten');
+  db.tables.tgcloner_clone_jobs[0].status = 'running';
   db.tables.tgcloner_clone_job_items = [];
   await updateJobStatus('J');
   assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'queued', 'no items keeps the old empty-job meaning');

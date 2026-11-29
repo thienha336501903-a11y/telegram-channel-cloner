@@ -84,7 +84,7 @@ test('engine: items of a paused job are not claimed; stuck processing items are 
   global.fetch = fakeDb(tables).fetch;
   const claimed = await claimQueuedItems(10);
   assert.deepEqual(claimed.map(i => i.id), ['a'], 'paused job item skipped');
-  assert.deepEqual(await recoverStuckItems(), { requeued: 1, failed: 2 });
+  assert.deepEqual(await recoverStuckItems(), { requeued: 1, failed: 2, needs_check: 0 });
   const byId = Object.fromEntries(tables.tgcloner_clone_job_items.map(i => [i.id, i.status]));
   assert.equal(byId.c, 'failed', 'a stuck copy may have posted already: failed for a manual check, never re-posted');
   assert.equal(byId.e, 'queued', 'a stuck rewrite only edits, so it is requeued');

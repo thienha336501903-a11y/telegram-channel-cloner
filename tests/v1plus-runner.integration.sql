@@ -1,0 +1,180 @@
+\set ON_ERROR_STOP on
+-- V1+ M1 (sql/018) on a stock PostgreSQL: pg_cron, pg_net and Vault are replaced by minimal stubs.
+
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'anon') then execute 'create role anon nologin'; end if;
+  if not exists (select 1 from pg_roles where rolname = 'authenticated') then execute 'create role authenticated nologin'; end if;
+  if not exists (select 1 from pg_roles where rolname = 'service_role') then execute 'create role service_role nologin'; end if;
+end
+$$;
+
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
+
+create schema if not exists cron;
+create table if not exists cron.job (jobid bigserial primary key, jobname text unique, schedule text, command text, active boolean not null default true);
+create or replace function cron.schedule(p_name text, p_schedule text, p_command text) returns bigint language sql as $$
+  insert into cron.job(jobname, schedule, command) values (p_name, p_schedule, p_command)
+  on conflict (jobname) do update set schedule = excluded.schedule, command = excluded.command, active = true
+  returning jobid;
+$$;
+create or replace function cron.unschedule(p_name text) returns boolean language plpgsql as $$
+begin
+  delete from cron.job where jobname = p_name;
+  if not found then raise exception 'could not find valid entry for job ''%''', p_name; end if;
+  return true;
+end;
+$$;
+
+create schema if not exists net;
+create table if not exists net.calls (id bigserial primary key, url text, headers jsonb, body jsonb);
+create or replace function net.http_post(url text, headers jsonb, body jsonb, timeout_milliseconds integer) returns bigint language sql as $$
+  insert into net.calls(url, headers, body) values (url, headers, body) returning id;
+$$;
+
+\ir ../sql/002_shared_supabase_tgcloner_schema.sql
+
+create table if not exists public.tgcloner_scheduler_nonces (
+  token_hash text primary key, expires_at timestamptz not null, used_at timestamptz, created_at timestamptz not null default now()
+);
+create table if not exists public.tgcloner_settings (
+  singleton boolean primary key default true check (singleton),
+  scheduler_enabled boolean not null default false,
+  scheduler_base_url text,
+  updated_at timestamptz not null default now()
+);
+insert into public.tgcloner_settings(singleton, scheduler_enabled) values (true, false) on conflict (singleton) do nothing;
+
+\ir ../sql/018_v1plus_clone_runner.sql
+-- Idempotent: a second run must succeed and change nothing.
+\ir ../sql/018_v1plus_clone_runner.sql
+
+create or replace function pg_temp.check(p boolean, m text) returns void language plpgsql as $$
+begin if not coalesce(p, false) then raise exception 'v1plus assertion failed: %', m; end if; end;
+$$;
+
+insert into public.tgcloner_sources(id, chat_id, title) values ('00000000-0000-4000-8000-000000000001', '-1001', 'S');
+insert into public.tgcloner_destinations(id, source_id, chat_id, title, active)
+values ('00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-000000000001', '-1002', 'D', false);
+
+-- Widened checks accept the new values.
+insert into public.tgcloner_clone_jobs(id, source_id, destination_id, mode, status)
+values ('00000000-0000-4000-8000-00000000a001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000d1', 'full_clone', 'running');
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000a001', 5, '[5]', 'copy', 'needs_check'),
+       ('00000000-0000-4000-8000-00000000a001', 9, '[9]', 'index_post', 'queued');
+select pg_temp.check((select count(*) from cron.job) = 0, 'old-style job (auto_run=false) must not schedule');
+
+-- Needs-check guard: batch jobs rejected, live mirror accepted.
+insert into public.tgcloner_clone_jobs(id, source_id, destination_id, mode, status)
+values ('00000000-0000-4000-8000-00000000a002', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000d1', 'full_clone', 'queued'),
+       ('00000000-0000-4000-8000-00000000a003', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000d1', 'live_mirror', 'queued');
+do $$
+begin
+  begin
+    insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+    values ('00000000-0000-4000-8000-00000000a002', 4, '[4,5]', 'copy', 'queued');
+    raise exception 'guard did not fire';
+  exception when others then
+    if sqlerrm <> 'clone_item_conflicts_with_needs_check' then raise; end if;
+  end;
+end
+$$;
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000a003', 5, '[5]', 'copy', 'queued');
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000a002', 6, '[6]', 'copy', 'queued');
+
+-- Switches off: an auto_run job still does not schedule.
+insert into public.tgcloner_clone_jobs(id, source_id, destination_id, mode, status, auto_run)
+values ('00000000-0000-4000-8000-00000000b001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000d1', 'append', 'queued', true);
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000b001', 7, '[7]', 'copy', 'queued');
+select pg_temp.check((select count(*) from cron.job) = 0, 'flags off must not schedule');
+
+-- Switches on: the next auto_run insert schedules in the same transaction.
+update public.tgcloner_settings set scheduler_enabled = true, clone_auto_run_enabled = true, scheduler_base_url = 'https://reader.example.test';
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000b001', 8, '[8]', 'copy', 'queued');
+select pg_temp.check((select count(*) from cron.job where jobname = 'tgcloner-runner') = 1, 'auto_run insert must schedule the runner');
+select pg_temp.check((select schedule from cron.job where jobname = 'tgcloner-runner') = '45 seconds', 'runner cadence');
+
+-- Kick dispatches with a one-time nonce; no bypass header without Vault.
+select pg_temp.check(public.tgcloner_runner_kick() is not null, 'kick dispatches when work is claimable');
+select pg_temp.check((select url from net.calls order by id desc limit 1) = 'https://reader.example.test/api/cron/tick', 'dispatch url');
+select pg_temp.check((select headers ? 'x-tgcloner-scheduler-token' and not headers ? 'x-vercel-protection-bypass' from net.calls order by id desc limit 1), 'dispatch headers');
+select pg_temp.check((select count(*) from public.tgcloner_scheduler_nonces where used_at is null) >= 1, 'nonce stored');
+
+-- A held lease: kick sends nothing.
+update public.tgcloner_settings set runner_lease_until = now() + interval '60 seconds';
+select pg_temp.check(public.tgcloner_runner_kick() is null, 'kick must not dispatch while a tick holds the lease');
+update public.tgcloner_settings set runner_lease_until = null;
+
+-- Only waiting work: keep schedule, send nothing.
+update public.tgcloner_clone_job_items set retry_after = now() + interval '5 minutes' where job_id = '00000000-0000-4000-8000-00000000b001';
+select pg_temp.check(public.tgcloner_runner_kick() is null, 'waiting work sends nothing');
+select pg_temp.check((select count(*) from cron.job where jobname = 'tgcloner-runner') = 1, 'waiting work keeps the schedule');
+
+-- A tick killed mid-item leaves 'processing': kick must still dispatch so a tick can recover it.
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status, started_at, claim_token)
+values ('00000000-0000-4000-8000-00000000b001', 11, '[11]', 'copy', 'processing', now() - interval '5 minutes', gen_random_uuid());
+select pg_temp.check(public.tgcloner_runner_kick() is not null, 'stale processing work must dispatch a recovery tick');
+update public.tgcloner_clone_job_items set status = 'needs_check' where source_message_id = 11;
+
+-- A needs_check row inserted into a batch job does not trip the guard on itself.
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000a002', 12, '[12]', 'copy', 'needs_check');
+
+-- Paused auto_run job counts as no work: kick unschedules.
+update public.tgcloner_clone_jobs set status = 'paused' where id = '00000000-0000-4000-8000-00000000b001';
+select public.tgcloner_runner_kick();
+select pg_temp.check((select count(*) from cron.job) = 0, 'no runnable work must unschedule');
+
+-- Resume reschedules through the jobs trigger.
+update public.tgcloner_clone_jobs set status = 'running' where id = '00000000-0000-4000-8000-00000000b001';
+select pg_temp.check((select count(*) from cron.job where jobname = 'tgcloner-runner') = 1, 'resume must reschedule');
+
+-- Lost schedule: the watchdog restores it (no HTTP).
+select cron.unschedule('tgcloner-runner');
+select pg_temp.check(public.tgcloner_runner_watchdog(), 'watchdog sees work');
+select pg_temp.check((select count(*) from cron.job where jobname = 'tgcloner-runner') = 1, 'watchdog must restore the schedule');
+
+-- Flag off: kick unschedules and sends nothing.
+update public.tgcloner_settings set clone_auto_run_enabled = false;
+select pg_temp.check(public.tgcloner_runner_kick() is null, 'flag off sends nothing');
+select pg_temp.check((select count(*) from cron.job) = 0, 'flag off unschedules');
+
+-- pg_cron failure must not break the writer's transaction.
+update public.tgcloner_settings set clone_auto_run_enabled = true;
+alter function cron.schedule(text, text, text) rename to schedule_off;
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000b001', 10, '[10]', 'copy', 'queued');
+select pg_temp.check((select runner_warning like 'ensure:%' from public.tgcloner_settings), 'ensure failure recorded as warning');
+alter function cron.schedule_off(text, text, text) rename to schedule;
+
+-- Destination live mirror cannot be switched on while an appendix is posting.
+insert into public.tgcloner_destination_indexes(destination_id, job_id, status, part_count, content_hash)
+values ('00000000-0000-4000-8000-0000000000d1', '00000000-0000-4000-8000-00000000b001', 'posting', 1, repeat('a', 64));
+do $$
+begin
+  begin
+    update public.tgcloner_destinations set active = true where id = '00000000-0000-4000-8000-0000000000d1';
+    raise exception 'active guard did not fire';
+  exception when others then
+    if sqlerrm <> 'destination_index_in_progress' then raise; end if;
+  end;
+end
+$$;
+do $$
+begin
+  begin
+    insert into public.tgcloner_destination_indexes(destination_id, status, part_count, content_hash)
+    values ('00000000-0000-4000-8000-0000000000d1', 'posting', 1, repeat('b', 64));
+    raise exception 'one-posting index did not fire';
+  exception when unique_violation then null;
+  end;
+end
+$$;
+
+select 'V1PLUS_RUNNER_INTEGRATION_PASS' as result;
