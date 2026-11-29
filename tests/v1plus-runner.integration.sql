@@ -186,8 +186,23 @@ select pg_temp.check(to_regclass('pg_temp.v1plus_m1_foreign_fp') is null and to_
 \set ON_ERROR_STOP on
 select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is not null, 'refused down changed nothing');
 
--- Operator abandons the appendix, a cron schedule exists; down then succeeds and keeps every row.
+-- Operator abandons the appendix; down still refuses while a V1+-claimed item is processing.
 update public.tgcloner_destination_indexes set status = 'abandoned' where status = 'posting';
+update public.tgcloner_clone_job_items set status = 'processing', claim_token = gen_random_uuid(), started_at = now() - interval '5 minutes'
+where source_message_id = 10;
+\set ON_ERROR_STOP off
+\ir ../sql/018_v1plus_clone_runner_down.sql
+\set ON_ERROR_STOP on
+select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is not null, 'down refuses while a V1+ item is processing');
+update public.tgcloner_clone_job_items set status = 'queued', claim_token = null where source_message_id = 10;
+
+-- A V1+ job marked failed while it still has open items must be paused too.
+insert into public.tgcloner_clone_jobs(id, source_id, destination_id, mode, status, auto_run, options)
+values ('00000000-0000-4000-8000-00000000c001', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-0000000000d1', 'append', 'failed', false, '{"scope":"missing"}');
+insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+values ('00000000-0000-4000-8000-00000000c001', 20, '[20]', 'copy', 'queued');
+
+-- A cron schedule exists; down then succeeds and keeps every row.
 update public.tgcloner_settings set clone_auto_run_enabled = true, clone_index_enabled = true, scheduler_enabled = true;
 select cron.schedule('tgcloner-runner-watchdog', '*/15 * * * *', 'select public.tgcloner_runner_watchdog()');
 create temporary table v1plus_rows_before as
@@ -204,13 +219,27 @@ select pg_temp.check((select count(*) from cron.job) = 0, 'down unschedules runn
 select pg_temp.check((select not (scheduler_enabled or clone_auto_run_enabled or clone_index_enabled) from public.tgcloner_settings), 'down switches off');
 select pg_temp.check((select status from public.tgcloner_clone_jobs where id = '00000000-0000-4000-8000-00000000b001') = 'paused', 'down pauses open auto_run job');
 select pg_temp.check((select status from public.tgcloner_clone_jobs where id = '00000000-0000-4000-8000-00000000a002') = 'queued', 'down leaves plain jobs alone');
+select pg_temp.check((select status from public.tgcloner_clone_jobs where id = '00000000-0000-4000-8000-00000000c001') = 'paused', 'down pauses a failed V1+ job that still has open items');
 select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is null and to_regprocedure('public.tgcloner_runner_wake()') is null, 'down drops M1 functions');
-select pg_temp.check((select count(*) from pg_trigger where tgname like 'tgcloner\_%' and not tgisinternal) = 0, 'down drops M1 triggers');
+select pg_temp.check((select string_agg(tgname, ',' order by tgname) from pg_trigger where tgname like 'tgcloner\_%' and not tgisinternal)
+  = 'tgcloner_destinations_guard_active,tgcloner_items_guard_needs_check', 'down drops only the scheduling triggers, keeps both guards');
 select pg_temp.check((select count(*) from information_schema.columns where table_schema = 'public'
   and column_name in ('claim_token','send_started_at','error_code','auto_run','options','snapshot_high_watermark','runner_lease_until','clone_auto_run_enabled','clone_index_enabled')) = 9, 'down keeps columns');
--- Old-code writes still work after down (no guard trigger; CHECK still accepts old values).
+-- Old-code writes still work after down (CHECK still accepts old values) ...
 insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
 values ('00000000-0000-4000-8000-00000000a002', 13, '[13]', 'copy', 'queued');
+-- ... but an old-code full clone can still not re-post an unresolved (needs_check) post.
+do $$
+begin
+  begin
+    insert into public.tgcloner_clone_job_items(job_id, source_message_id, source_message_ids, phase, status)
+    values ('00000000-0000-4000-8000-00000000a002', 5, '[5]', 'copy', 'queued');
+    raise exception 'guard gone after down';
+  exception when others then
+    if sqlerrm <> 'clone_item_conflicts_with_needs_check' then raise; end if;
+  end;
+end
+$$;
 
 -- Re-applying M1 after down works.
 \ir ../sql/018_v1plus_clone_runner.sql
