@@ -40,7 +40,7 @@ export function summarize(job, items) {
   const permissionLost = items.some((i) => i.error_code === 'destination_permission_lost' && i.status === 'failed');
   const indexItems = items.filter((i) => String(i.phase).startsWith('index_'));
   const index = job.options?.index ? {
-    state: !indexItems.length ? 'not_started'
+    state: !indexItems.length ? (job.options.index_unchanged ? 'current' : 'not_started')
       : indexItems.some((i) => i.phase === 'index_finalize' && i.status === 'done') ? 'current'
         : indexItems.some((i) => i.status === 'queued' || i.status === 'processing') ? 'posting' : 'stopped'
   } : null;

@@ -217,6 +217,33 @@ test('an unclear appendix send becomes needs_check and is never re-posted; "exis
   assert.equal(tg.log.sends.length, 1, 'resolving never sends');
 });
 
+test('nothing new to list: no post, and the report counts the current appendix as this job\'s', async (t) => {
+  withSupabaseEnv(t);
+  const { maybeStartIndex } = await import('../lib/clone-index-engine.js');
+  const { summarize } = await import('../server/admin/clone-job.js');
+  const { messages, mappings } = course(3);
+  const hash = planIndex({ source, destination, messages, mappings }).hash;
+  const db = fakeDb(indexTables({ current: { id: 'cur', destination_id: DST, status: 'current', part_count: 1, part_message_ids: [400], content_hash: hash } }));
+  global.fetch = db.fetch;
+  assert.equal((await maybeStartIndex({ id: JOB })).reason, 'index_unchanged');
+  const job = db.tables.tgcloner_clone_jobs[0];
+  assert.equal(job.options.index_unchanged, true);
+  assert.equal(summarize({ ...job, status: 'done' }, db.tables.tgcloner_clone_job_items).state, 'complete');
+});
+
+test('abandoning an appendix with no current one unpins its part 1', async (t) => {
+  withSupabaseEnv(t, { TELEGRAM_BOT_TOKEN: 'test-token' });
+  const { abandonIndex } = await import('../lib/clone-index-engine.js');
+  const db = fakeDb(indexTables());
+  db.tables.tgcloner_destination_indexes.push({ id: 'dở', destination_id: DST, job_id: JOB, status: 'posting', part_count: 2, part_message_ids: [601, 600] });
+  const tg = telegramStub(db);
+  global.fetch = tg.fetch;
+  const r = await abandonIndex(db.tables.tgcloner_clone_jobs[0], { timeoutMs: 1000 });
+  assert.equal(r.abandoned, true);
+  assert.deepEqual(tg.log.unpins.map((u) => u.message_id), [601]);
+  assert.equal(tg.log.edits.length, 0, 'no current appendix to point to');
+});
+
 test('wizard: pasted links are split on spaces and commas only (not on the letter s)', async () => {
   const { readFileSync } = await import('node:fs');
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
