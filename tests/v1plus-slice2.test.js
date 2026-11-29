@@ -62,7 +62,7 @@ test('deferred links: bare URL becomes the placeholder, hidden link keeps its te
   assert.equal(r.text.slice(bold.offset, bold.offset + bold.length), 'nhé');
   assert.ok(!r.text.includes('t.me/c/3925106279'));
   const mapped = rewriteTextAndEntities(text, entities, { source, destination, mappings: new Map([[4, 40], [9, 90]]), defer: new Set([4, 9]) });
-  assert.ok(mapped.text.includes('https://t.me/c/4492904064/40'), 'once copied, the real link comes back');
+  assert.match(mapped.text, /(^| )https:\/\/t\.me\/c\/4492904064\/40( |$)/, 'once copied, the real link comes back');
 });
 
 function engineTables(range) {
@@ -231,7 +231,7 @@ test('destination by link: invite links refused, unseen channel names the bot, r
   let visible = false;
   global.fetch = async (url, init = {}) => {
     const u = String(url);
-    if (u.includes('api.telegram.org')) {
+    if (new URL(u).host === 'api.telegram.org') {
       const m = u.split('/').pop();
       if (m === 'getMe') return Response.json({ ok: true, result: { id: 42, username: 'yeunauan_channel_cloner_bot' } });
       if (m === 'getChat') return visible ? Response.json({ ok: true, result: { id: -1004492904064, type: 'channel', title: 'TEST CLONE C' } }) : Response.json({ ok: false, error_code: 400, description: 'Bad Request: chat not found' }, { status: 400 });
