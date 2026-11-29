@@ -4,6 +4,7 @@ import { evaluateConsistency } from '../../lib/consistency.js';
 import { getActiveSource, listDestinations } from '../../lib/repository.js';
 import { selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
+import { sourceIndexTargets } from '../../lib/clone-index-engine.js';
 
 export default async function handler(req, res) {
   if (!isAuthenticated(req)) return json(res, 401, { ok: false, error: 'unauthorized' });
@@ -26,6 +27,12 @@ export default async function handler(req, res) {
     selectAll(TABLES.internalLinks, `select=source_message_id&source_id=eq.${encodeURIComponent(sourceId)}&order=source_message_id.asc,id.asc`)
   ]);
 
-  const report = evaluateConsistency({ messages, mappings, internalLinks });
+  // A confirmed source appendix is replaced, not copied: not "missing"; links to it resolve to part 1.
+  const sourceIndexes = await sourceIndexTargets(destinationId);
+  const report = evaluateConsistency({
+    messages: messages.filter((m) => !sourceIndexes.ids.has(Number(m.source_message_id))),
+    mappings: sourceIndexes.main ? [...mappings, ...[...sourceIndexes.ids].map((id) => ({ source_message_id: id, destination_message_id: sourceIndexes.main, status: 'copied' }))] : mappings,
+    internalLinks
+  });
   json(res, 200, { ok: true, source_id: sourceId, destination_id: destinationId, ...report });
 }

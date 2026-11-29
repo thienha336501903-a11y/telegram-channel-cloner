@@ -179,4 +179,17 @@ test('cycle: the link to the source appendix is held back, then points at part 1
   assert.equal(db.tables.tgcloner_clone_job_items.filter((i) => i.job_id === job2).every((i) => ['done', 'skipped'].includes(i.status)), true);
   assert.ok(edits.some((e) => e.message_id === main && /Mục lục đã cập nhật/.test(e.text)), 'old part 1 points to the new one');
   assert.equal(db.tables.tgcloner_message_mappings.some((m) => [9, 13].includes(m.source_message_id)), false);
+  const newMain = rows[1].part_message_ids[0];
+  const relinked = edits.filter((e) => e.text === 'Xem mục lục').at(-1);
+  assert.equal(relinked.entities.find((e) => e.type === 'text_link')?.url, `https://t.me/c/2222/${newMain}`, 'links to the earlier source appendix follow the new part 1');
+
+  // Verify: source appendices are replaced, not missing; links to them resolve.
+  const { default: verify } = await import('../server/admin/verify.js');
+  const report = await new Promise((resolve, reject) => {
+    const req = { method: 'GET', query: { destination_id: DST }, headers: { cookie: createSessionCookie().split(';')[0] } };
+    const res = { statusCode: 0, headers: {}, setHeader(k, v) { this.headers[k] = v; }, end(text) { resolve(JSON.parse(text)); } };
+    Promise.resolve(verify(req, res)).catch(reject);
+  });
+  assert.deepEqual(report.missing_message_ids.filter((id) => [9, 13].includes(id)), []);
+  assert.deepEqual(report.unresolved_link_targets.filter((id) => [9, 13].includes(id)), []);
 });
