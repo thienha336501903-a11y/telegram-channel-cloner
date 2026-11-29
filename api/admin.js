@@ -1,4 +1,6 @@
 import cloneHandler from '../server/admin/clone.js';
+import cloneJobHandler from '../server/admin/clone-job.js';
+import clonePreviewHandler from '../server/admin/clone-preview.js';
 import destinationsHandler from '../server/admin/destinations.js';
 import distributorProgressHandler from '../server/admin/distributor-progress.js';
 import readerJobHandler from '../server/admin/reader-job.js';
@@ -15,6 +17,8 @@ import { json } from '../lib/http.js';
 
 const handlers = {
   clone: cloneHandler,
+  'clone-job': cloneJobHandler,
+  'clone-preview': clonePreviewHandler,
   destinations: destinationsHandler,
   'distributor-progress': distributorProgressHandler,
   'reader-job': readerJobHandler,

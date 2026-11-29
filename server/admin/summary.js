@@ -4,6 +4,7 @@ import { count, select, selectAll } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
 import { ONLINE_WINDOW_MS } from '../../lib/reader-manager.js';
 import { isReaderChannelAllowed } from '../../lib/channel-allowlist.js';
+import { getBotIdentity } from '../../lib/telegram.js';
 
 const STALE_QUEUED_MS = 10 * 60 * 1000;
 
@@ -62,8 +63,10 @@ export default async function handler(req, res) {
     at: job.completed_at || job.updated_at || job.requested_at || job.created_at
   }));
 
+  const bot = await getBotIdentity().catch(() => null);
   json(res, 200, {
     ok: true,
+    bot: bot ? { username: bot.username } : null,
     counts: {
       sources: sourceRows.length,
       master_sources: sourceRows.filter((x) => x.active).length,

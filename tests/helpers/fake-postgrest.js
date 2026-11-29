@@ -22,6 +22,7 @@ export function fakeDb(tables) {
       else if (op === 'gte') out = out.filter(r => String(get(r)) >= arg);
       else if (op === 'is' && arg === 'null') out = out.filter(r => get(r) == null);
       else if (op === 'is' && arg === 'true') out = out.filter(r => get(r) === true);
+      else if (op === 'like') { const re = new RegExp('^' + arg.split('*').map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$'); out = out.filter(r => re.test(String(get(r) ?? ''))); }
       else if (op === 'cs') { const want = JSON.parse(arg).map(String); out = out.filter(r => want.every(w => (get(r) || []).map(String).includes(w))); }
       else if (op === 'not' && arg === 'is.null') out = out.filter(r => get(r) != null);
       else if (op === 'in') { const set = new Set(arg.replace(/^\(|\)$/g, '').split(',')); out = out.filter(r => set.has(String(get(r)))); }
