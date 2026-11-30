@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { json } from '../../lib/http.js';
-import { claimQueuedItems } from '../../lib/repository.js';
 import { runTick } from '../../lib/engine.js';
 import { patch } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
@@ -31,6 +30,7 @@ export default async function handler(req, res) {
     return json(res, 401, { ok: false, error: 'unauthorized' });
   }
 
-  const result = await runTick(claimQueuedItems);
+  // Automated calls only ever run auto_run jobs (V1+); older jobs, live mirror and any backlog stay manual.
+  const result = await runTick({ autoOnly: true });
   json(res, 200, { ok: true, auth: schedulerAuthorized ? 'supabase_scheduler' : 'static_secret', ...result });
 }

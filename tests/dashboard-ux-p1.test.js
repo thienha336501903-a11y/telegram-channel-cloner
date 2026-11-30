@@ -21,15 +21,16 @@ test('P1 done import shows what was saved, not a progress percentage', () => {
 
 test('P1 Clone never falls back to the first source and asks for the destination chat id', () => {
   assert.doesNotMatch(page, /find\(s=>s\.active\)\|\|state\?\.sources\?\.\[0\]/);
-  assert.match(page, /masters\.length!==1/);
-  assert.match(page, /window\.prompt\(`Clone toàn bộ sẽ ĐĂNG/);
+  assert.match(page, /data-action="wizard"/, 'per-row Clone opens the wizard');
+  assert.doesNotMatch(page, /masters\.length!==1/);
 });
 
 test('P1 dangerous actions ask first: MASTER switch, run tick, webhook', () => {
   assert.match(page, /window\.prompt\(`Đổi MASTER:/);
-  assert.match(page, /confirm\('Chạy 1 nhịp queue sẽ ĐĂNG BÀI THẬT/);
+  assert.match(page, /confirm\('Chạy 1 nhịp sẽ ĐĂNG BÀI THẬT/);
+  assert.doesNotMatch(page, /id="runTick"/);
   assert.match(page, /confirm\('Kết nối lại Webhook/);
-  assert.match(page, /<details class="advanced"><summary>Nâng cao: đổi kênh MASTER<\/summary>/);
+  assert.match(page, /<details class="advanced"><summary>Đồng bộ trực tiếp \(MASTER\)<\/summary>/);
 });
 
 test('P1 summary returns agents without token_hash and reader warnings', async (t) => {

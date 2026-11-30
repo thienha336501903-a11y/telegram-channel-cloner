@@ -78,11 +78,20 @@ test('updateJobStatus sees items past the cap: failed or queued item at position
   items[1200].status = 'failed';
   await updateJobStatus('J');
   assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'failed');
-  for (const open of ['processing', 'skipped']) {
-    items[1200].status = open;
-    await updateJobStatus('J');
-    assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'running', `an item ${open} keeps the job running`);
-  }
+  items[1200].status = 'processing';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'running', 'an item processing keeps the job running');
+  items[1200].status = 'skipped';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'done', 'V1+: done + skipped = total is finished');
+  items[1200].status = 'needs_check';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'failed', 'needs_check with no open item ends the job as failed');
+  db.tables.tgcloner_clone_jobs[0].status = 'paused';
+  items[1200].status = 'queued';
+  await updateJobStatus('J');
+  assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'paused', 'V1+: a pause is never overwritten');
+  db.tables.tgcloner_clone_jobs[0].status = 'running';
   db.tables.tgcloner_clone_job_items = [];
   await updateJobStatus('J');
   assert.equal(db.tables.tgcloner_clone_jobs[0].status, 'queued', 'no items keeps the old empty-job meaning');
@@ -285,10 +294,10 @@ test('verify reads every message and mapping past the cap', async (t) => {
 
 test('dashboard clone button sends the count the admin confirmed', () => {
   const page = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
-  assert.match(page, /max_messages:Math\.min\(cloneCount,CLONE_MAX\)/);
-  assert.match(page, /if\(cloneCount>CLONE_MAX\)\{alert\(/, 'a channel over the cap is refused in the page before any request');
+  // Clone bổ sung may only re-link old posts (0 new posts): the minimum valid count is 1.
+  assert.match(page, /max_messages:Math\.max\(1,p\.posts\)/, 'the wizard sends the previewed post count');
   assert.match(page, /CLONE_ERRORS\[e\.message\]/, 'server refusals are shown in Vietnamese');
-  const vm = page.match(/const CLONE_MAX=500;const CLONE_ERRORS=(\{[^;]*\});/);
+  const vm = page.match(/const CLONE_ERRORS=(\{[^;]*\});/);
   assert.ok(vm, 'CLONE_ERRORS present');
-  for (const code of ['clone_exceeds_hard_limit','clone_exceeds_confirmed_count','clone_source_changed','clone_job_already_active','destination_is_source','clone_items_insert_failed']) assert.ok(vm[1].includes(code + ':'), code);
+  for (const code of ['clone_exceeds_hard_limit','clone_exceeds_confirmed_count','clone_source_changed','clone_job_already_active','destination_is_source','clone_items_insert_failed','destination_has_unclear_posts','clone_range_empty']) assert.ok(vm[1].includes(code + ':'), code);
 });
