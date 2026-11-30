@@ -17,9 +17,9 @@
     "node": "24.x"
   },
   "dependencies": {
-    "@vercel/functions": "^3.9.5",
+    "@vercel/functions": "^3.11.4",
     "big-integer": "^1.6.48",
-    "teleproto": "1.229.0"
+    "teleproto": "1.234.0"
   },
   "overrides": {
     "zod": "^4.6.6",
