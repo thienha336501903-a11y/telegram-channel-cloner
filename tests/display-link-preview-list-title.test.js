@@ -85,7 +85,8 @@ test('appendix: a single post with >= 5 distinct post links is "Danh sách bài 
     { source_message_id: 2, ...list(4) },
     { source_message_id: 3, caption: 'Mục lục ảnh', caption_entities: Array.from({ length: 6 }, (_, i) => ({ type: 'text_link', offset: 0, length: 3, url: `https://t.me/khobo_channel/${i + 1}` })) },
     { source_message_id: 4, text: 'Trùng link https://t.me/c/1/2 t.me/c/1/2 http://t.me/c/1/2 https://t.me/c/1/3 https://t.me/c/1/4 https://t.me/c/1/5' },
-    { source_message_id: 5, ...list(7, 'caption'), media_group_id: 'A' }, { source_message_id: 6, media_group_id: 'A' }
+    { source_message_id: 5, ...list(7, 'caption'), media_group_id: 'A' }, { source_message_id: 6, media_group_id: 'A' },
+    { source_message_id: 7, ...list(5) }
   ];
   const mappings = messages.map((m) => ({ source_message_id: m.source_message_id, destination_message_id: 200 + m.source_message_id, status: 'copied' }));
   const text = planIndex({ source, destination, messages, mappings }).parts[0].text;
@@ -93,5 +94,6 @@ test('appendix: a single post with >= 5 distinct post links is "Danh sách bài 
   assert.match(text, /02\. 🌱Bài 1: Món 1\n/, 'fewer than 5 links: first line as before');
   assert.match(text, /03\. Danh sách bài \(6 link\)\n/, 'hidden text_link entities count');
   assert.match(text, /04\. Trùng link\n/, '4 distinct links only: same link written 3 ways counts once');
-  assert.match(text, /05\. 🌱Bài 1: Món 1 \(2 bài\)$/, 'an album keeps its first line');
+  assert.match(text, /05\. 🌱Bài 1: Món 1 \(2 bài\)\n/, 'an album keeps its first line');
+  assert.match(text, /06\. Danh sách bài \(5 link\)$/, 'exactly 5 links is a list');
 });
