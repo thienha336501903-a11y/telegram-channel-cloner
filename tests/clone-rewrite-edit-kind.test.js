@@ -53,6 +53,8 @@ function fakeTelegram(db, copyIs) {
     calls.push({ method, body });
     if (method === 'editMessageCaption' && copyIs === 'text') return Response.json({ ok: false, error_code: 400, description: 'Bad Request: there is no caption in the message to edit' }, { status: 400 });
     if (method === 'editMessageText' && copyIs === 'caption') return Response.json({ ok: false, error_code: 400, description: 'Bad Request: there is no text in the message to edit' }, { status: 400 });
+    if (method === 'editMessageText' && copyIs === 'caption_same') return Response.json({ ok: false, error_code: 400, description: 'Bad Request: there is no text in the message to edit' }, { status: 400 });
+    if (method === 'editMessageCaption' && copyIs === 'caption_same') return Response.json({ ok: false, error_code: 400, description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message' }, { status: 400 });
     if (method === 'editMessageText' && copyIs === 'gone') return Response.json({ ok: false, error_code: 400, description: 'Bad Request: message to edit not found' }, { status: 400 });
     return Response.json({ ok: true, result: { message_id: body.message_id } });
   };
@@ -92,10 +94,16 @@ test("rewrite of a link-preview text post stored as 'other' + caption: editMessa
   assert.deepEqual(item.result.deferred_by_range.sort((a, b) => a - b), OUTSIDE);
 });
 
-test('a wrong stored kind: Telegram rejects editMessageCaption ("no caption"), the same item switches to editMessageText once', async (t) => {
+test('a known media kind rejected with "no caption" does not switch: the mapping may point at the wrong message', async (t) => {
   const { calls, item } = await run(t, 'document', 'text');
-  assert.deepEqual(calls.map((c) => c.method), ['editMessageCaption', 'editMessageText']);
-  assertRewritten(calls[1].body, 'text', 'entities');
+  assert.deepEqual(calls.map((c) => c.method), ['editMessageCaption']);
+  assert.equal(item.status, 'queued');
+  assert.equal(item.error_code, 'telegram_rejected');
+});
+
+test("'other' switched to editMessageCaption that answers \"not modified\" is done", async (t) => {
+  const { calls, item } = await run(t, 'other', 'caption_same');
+  assert.deepEqual(calls.map((c) => c.method), ['editMessageText', 'editMessageCaption']);
   assert.equal(item.status, 'done');
 });
 
