@@ -1,7 +1,7 @@
 import { json, method, readJson } from '../../lib/http.js';
 import { authenticateReaderRequest } from '../../lib/reader-manager.js';
 import { hasUsableReaderMtprotoMedia } from '../../lib/reader-media.js';
-import { linksForNormalizedMessage } from '../../lib/source-message.js';
+import { linksForNormalizedMessage, normalizeReaderMessage } from '../../lib/source-message.js';
 import { logEvent, recordInternalLinks, upsertSourceMessage } from '../../lib/repository.js';
 import { patch, select } from '../../lib/supabase.js';
 import { TABLES } from '../../lib/tables.js';
@@ -112,7 +112,8 @@ export default async function handler(req, res) {
   let hydratedCount = 0;
   let mtprotoPreserved = 0;
   const hydrationErrors = [];
-  for (const m of body.messages) {
+  for (const received of body.messages) {
+    const m = normalizeReaderMessage(received);
     const messageType = String(m.message_type || 'other');
     if (
       noSourceMutation
