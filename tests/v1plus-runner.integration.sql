@@ -49,6 +49,8 @@ insert into public.tgcloner_settings(singleton, scheduler_enabled) values (true,
 \ir ../sql/018_v1plus_clone_runner.sql
 -- Idempotent: a second run must succeed and change nothing.
 \ir ../sql/018_v1plus_clone_runner.sql
+\ir ../sql/019_v1plus_watchdog_new_job_grace.sql
+\ir ../sql/019_v1plus_watchdog_new_job_grace.sql
 
 create or replace function pg_temp.check(p boolean, m text) returns void language plpgsql as $$
 begin if not coalesce(p, false) then raise exception 'v1plus assertion failed: %', m; end if; end;
@@ -139,6 +141,23 @@ select pg_temp.check((select count(*) from cron.job where jobname = 'tgcloner-ru
 select cron.unschedule('tgcloner-runner');
 select pg_temp.check(public.tgcloner_runner_watchdog(), 'watchdog sees work');
 select pg_temp.check((select count(*) from cron.job where jobname = 'tgcloner-runner') = 1, 'watchdog must restore the schedule');
+
+-- 019: runnable queue with no recent tick. A just-created item is not stalled yet; a 20-minute-old one is.
+update public.tgcloner_clone_job_items set retry_after = null where job_id = '00000000-0000-4000-8000-00000000b001' and status = 'queued';
+update public.tgcloner_clone_job_items set started_at = now() - interval '1 hour' where source_message_id = 11;
+select public.tgcloner_runner_watchdog();
+select pg_temp.check((select runner_stalled_at is null from public.tgcloner_settings), 'fresh queue must not be flagged stalled');
+update public.tgcloner_clone_job_items set created_at = now() - interval '20 minutes' where job_id = '00000000-0000-4000-8000-00000000b001' and status = 'queued';
+select public.tgcloner_runner_watchdog();
+select pg_temp.check((select runner_stalled_at is not null from public.tgcloner_settings), 'idle old queue must be flagged stalled');
+\ir ../sql/019_v1plus_watchdog_new_job_grace_down.sql
+update public.tgcloner_settings set runner_stalled_at = null;
+update public.tgcloner_clone_job_items set created_at = now() where job_id = '00000000-0000-4000-8000-00000000b001' and status = 'queued';
+select public.tgcloner_runner_watchdog();
+select pg_temp.check((select runner_stalled_at is not null from public.tgcloner_settings), '019_down restores the 018 behaviour');
+\ir ../sql/019_v1plus_watchdog_new_job_grace.sql
+update public.tgcloner_settings set runner_stalled_at = null;
+update public.tgcloner_clone_job_items set retry_after = now() + interval '5 minutes' where job_id = '00000000-0000-4000-8000-00000000b001' and status = 'queued';
 
 -- Flag off: kick unschedules and sends nothing.
 update public.tgcloner_settings set clone_auto_run_enabled = false;
@@ -243,6 +262,7 @@ $$;
 
 -- Re-applying M1 after down works.
 \ir ../sql/018_v1plus_clone_runner.sql
+\ir ../sql/019_v1plus_watchdog_new_job_grace.sql
 select pg_temp.check(to_regprocedure('public.tgcloner_runner_kick()') is not null, 're-apply restores functions');
 select pg_temp.check((select count(*) from pg_trigger where tgname like 'tgcloner\_%' and not tgisinternal) = 5, 're-apply restores triggers');
 
