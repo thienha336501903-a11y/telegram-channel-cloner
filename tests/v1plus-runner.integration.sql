@@ -51,6 +51,8 @@ insert into public.tgcloner_settings(singleton, scheduler_enabled) values (true,
 \ir ../sql/018_v1plus_clone_runner.sql
 \ir ../sql/019_v1plus_watchdog_new_job_grace.sql
 \ir ../sql/019_v1plus_watchdog_new_job_grace.sql
+\ir ../sql/020_v1plus_dispatch_timeout.sql
+\ir ../sql/020_v1plus_dispatch_timeout.sql
 
 create or replace function pg_temp.check(p boolean, m text) returns void language plpgsql as $$
 begin if not coalesce(p, false) then raise exception 'v1plus assertion failed: %', m; end if; end;
@@ -107,6 +109,10 @@ select pg_temp.check(public.tgcloner_runner_kick() is not null, 'kick dispatches
 select pg_temp.check((select url from net.calls order by id desc limit 1) = 'https://reader.example.test/api/cron/tick', 'dispatch url');
 select pg_temp.check((select headers ? 'x-tgcloner-scheduler-token' and not headers ? 'x-vercel-protection-bypass' from net.calls order by id desc limit 1), 'dispatch headers');
 select pg_temp.check((select count(*) from public.tgcloner_scheduler_nonces where used_at is null) >= 1, 'nonce stored');
+select pg_temp.check(pg_get_functiondef('public.tgcloner_runner_dispatch()'::regprocedure) like '%timeout_milliseconds := 65000%', '020 dispatch timeout');
+\ir ../sql/020_v1plus_dispatch_timeout_down.sql
+select pg_temp.check(pg_get_functiondef('public.tgcloner_runner_dispatch()'::regprocedure) like '%timeout_milliseconds := 5000%', '020_down restores 5 s');
+\ir ../sql/020_v1plus_dispatch_timeout.sql
 
 -- A held lease: kick sends nothing.
 update public.tgcloner_settings set runner_lease_until = now() + interval '60 seconds';
