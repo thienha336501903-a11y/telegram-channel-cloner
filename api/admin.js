@@ -1,3 +1,4 @@
+import botCheckHandler from '../server/admin/bot-check.js';
 import cloneHandler from '../server/admin/clone.js';
 import cloneJobHandler from '../server/admin/clone-job.js';
 import clonePreviewHandler from '../server/admin/clone-preview.js';
@@ -16,6 +17,7 @@ import webhookHandler from '../server/admin/webhook.js';
 import { json } from '../lib/http.js';
 
 const handlers = {
+  'bot-check': botCheckHandler,
   clone: cloneHandler,
   'clone-job': cloneJobHandler,
   'clone-preview': clonePreviewHandler,
