@@ -181,3 +181,38 @@ test('plain text catch-up edit uses mapped destination then atomically advances 
   assert.equal(calls.find((x) => x[0] === 'editText')[1].messageId, 7001);
   assert.ok(calls.some((x) => x[0] === 'finishEdit'));
 });
+
+test('catch-up edit of a Reader other post switches to editText once when the copy has no caption', async () => {
+  const noCaption = new DistributorTelegramKnownFailure('editMessageCaption', { error_code: 400, description: 'Bad Request: there is no caption in the message to edit' }, 400);
+  const { deps, calls } = depsHarness({
+    getSourceMessage: async () => ({ source_message_id: 10, message_type: 'other', text: null, caption: 'preview post', caption_entities: [], has_internal_links: false }),
+    getMapping: async () => ({ status: 'copied', destination_message_id: 7001 }),
+    editCaption: async (args) => { calls.push(['editCaption', args]); throw noCaption; }
+  });
+  const work = {
+    id: 'work-edit-other', run_id: 'run-1', phase: 'catchup', operation_kind: 'edit',
+    source_message_id: 10, manifest_message_ids: [10], lease_generation: 4,
+    side_effect_state: 'not_started', source_fingerprint: 'fp-new'
+  };
+  const result = await processDistributorWork(work, { workerId: 'worker-e', deps });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.filter((x) => x[0].startsWith('edit')).map((x) => x[0]), ['editCaption', 'editText']);
+  assert.equal(calls.find((x) => x[0] === 'editText')[1].text, 'preview post');
+});
+
+test('catch-up edit of a known photo keeps the wrong-kind error (no switch)', async () => {
+  const noCaption = new DistributorTelegramKnownFailure('editMessageCaption', { error_code: 400, description: 'Bad Request: there is no caption in the message to edit' }, 400);
+  const { deps, calls } = depsHarness({
+    getSourceMessage: async () => ({ source_message_id: 10, message_type: 'photo', text: null, caption: 'photo post', caption_entities: [], has_internal_links: false }),
+    getMapping: async () => ({ status: 'copied', destination_message_id: 7001 }),
+    editCaption: async (args) => { calls.push(['editCaption', args]); throw noCaption; }
+  });
+  const work = {
+    id: 'work-edit-photo', run_id: 'run-1', phase: 'catchup', operation_kind: 'edit',
+    source_message_id: 10, manifest_message_ids: [10], lease_generation: 4,
+    side_effect_state: 'not_started', source_fingerprint: 'fp-new'
+  };
+  const result = await processDistributorWork(work, { workerId: 'worker-e', deps });
+  assert.equal(result.knownFailure, true);
+  assert.ok(!calls.some((x) => x[0] === 'editText'));
+});

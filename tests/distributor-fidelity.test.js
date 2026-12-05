@@ -162,3 +162,19 @@ test('final verify blocks if Original pin changed after fidelity preparation', a
   assert.equal(calls.some((x) => x[0] === 'finishVerify'), false);
   assert.equal(calls.find((x) => x[0] === 'blockDependency')[1].errorCode, 'source_pin_changed_during_verify');
 });
+
+test('rewrite of a Reader other post edits as text after Telegram reports no caption, and verifies the text', async () => {
+  const { DistributorTelegramKnownFailure } = await import('../lib/distributor-telegram.js');
+  const { deps, calls, message } = harness({
+    editCaption: async (args) => {
+      calls.push(['editCaption', args]);
+      throw new DistributorTelegramKnownFailure('editMessageCaption', { error_code: 400, description: 'Bad Request: there is no caption in the message to edit' }, 400);
+    }
+  });
+  Object.assign(message, { message_type: 'other', text: null, caption: 'Mục lục: https://t.me/c/111/20' });
+  const result = await processDistributorWork(work('rewrite'), { workerId: 'worker-r', deps });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls.filter((x) => x[0].startsWith('edit')).map((x) => x[0]), ['editCaption', 'editText']);
+  assert.equal(calls.find((x) => x[0] === 'editText')[1].text, 'Mục lục: https://t.me/c/222/9020');
+  assert.equal(calls.find((x) => x[0] === 'finishRewrite')[1].result.actual_verified, true);
+});
