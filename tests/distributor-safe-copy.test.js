@@ -216,3 +216,32 @@ test('catch-up edit of a known photo keeps the wrong-kind error (no switch)', as
   assert.equal(result.knownFailure, true);
   assert.ok(!calls.some((x) => x[0] === 'editText'));
 });
+
+test('wrong-kind switch: a known failure on the second edit finishes as known failure', async () => {
+  const fail = (m, d) => new DistributorTelegramKnownFailure(m, { error_code: 400, description: d }, 400);
+  const { deps, calls } = depsHarness({
+    getSourceMessage: async () => ({ source_message_id: 10, message_type: 'other', text: null, caption: 'sticker', caption_entities: [], has_internal_links: false }),
+    getMapping: async () => ({ status: 'copied', destination_message_id: 7001 }),
+    editCaption: async () => { throw fail('editMessageCaption', 'Bad Request: there is no caption in the message to edit'); },
+    editText: async () => { throw fail('editMessageText', 'Bad Request: there is no text in the message to edit'); }
+  });
+  const work = { id: 'w-k2', run_id: 'run-1', phase: 'catchup', operation_kind: 'edit', source_message_id: 10, manifest_message_ids: [10], lease_generation: 4, side_effect_state: 'not_started', source_fingerprint: 'fp' };
+  const result = await processDistributorWork(work, { workerId: 'worker-e', deps });
+  assert.equal(result.knownFailure, true);
+  assert.ok(!calls.some((x) => x[0] === 'finishEdit'));
+});
+
+test('wrong-kind switch: an ambiguous second edit is quarantined, never retried', async () => {
+  let textCalls = 0;
+  const { deps, calls } = depsHarness({
+    getSourceMessage: async () => ({ source_message_id: 10, message_type: 'other', text: null, caption: 'preview', caption_entities: [], has_internal_links: false }),
+    getMapping: async () => ({ status: 'copied', destination_message_id: 7001 }),
+    editCaption: async () => { throw new DistributorTelegramKnownFailure('editMessageCaption', { error_code: 400, description: 'Bad Request: there is no caption in the message to edit' }, 400); },
+    editText: async () => { textCalls += 1; throw new DistributorTelegramAmbiguousFailure('editMessageText', 'fetch failed'); }
+  });
+  const work = { id: 'w-a2', run_id: 'run-1', phase: 'catchup', operation_kind: 'edit', source_message_id: 10, manifest_message_ids: [10], lease_generation: 4, side_effect_state: 'not_started', source_fingerprint: 'fp' };
+  const result = await processDistributorWork(work, { workerId: 'worker-e', deps });
+  assert.equal(result.ambiguous, true);
+  assert.equal(textCalls, 1);
+  assert.ok(!calls.some((x) => x[0] === 'finishEdit'));
+});
